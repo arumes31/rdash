@@ -1,0 +1,52 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "app",
+  "run": [
+    "sh",
+    "/repo/compat/servers/run.sh",
+    "rdash-compat-heimdall-open",
+    "{port}"
+  ],
+  "normalize": [
+    "timestamps"
+  ],
+  "normalizers": {
+    "cookie": "(XSRF-TOKEN|heimdall_session)=[^;]+"
+  },
+  "timeout_secs": 300,
+  "http": {
+    "ready_secs": 180,
+    "ready_request": "GET /health"
+  },
+  "recorded": [
+    "api-item",
+    "autocomplete-blank-query",
+    "autocomplete-no-provider",
+    "autocomplete-no-query",
+    "autocomplete-unknown-provider",
+    "get-stats-plain-item",
+    "head-dash",
+    "head-items",
+    "head-settings",
+    "head-tag-media",
+    "head-tags",
+    "head-users",
+    "health",
+    "search-empty-query",
+    "search-items",
+    "search-standard-provider",
+    "single-nginx-proxy-manager",
+    "single-plex",
+    "single-portainer",
+    "single-speedtest-tracker",
+    "single-tautulli",
+    "single-unknown",
+    "titlecolour-dark-bg",
+    "titlecolour-invalid",
+    "titlecolour-light-bg",
+    "titlecolour-missing",
+    "titlecolour-no-hash",
+    "titlecolour-red",
+    "titlecolour-short-hex"
+  ]
+}

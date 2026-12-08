@@ -1,0 +1,12 @@
+[request]
+method = "GET"
+path = "/search/autocomplete?q=test&provider=nope"
+
+[response]
+status = 200
+optional_headers = ["set-cookie"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "application/json"
+strict-transport-security = "max-age=63072000"

@@ -1,0 +1,5 @@
+# vendored Heimdall frontend and build output
+assets/public/
+target/
+compat/rust/
+compat/*/rust/

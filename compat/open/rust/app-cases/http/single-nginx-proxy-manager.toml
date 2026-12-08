@@ -1,0 +1,12 @@
+[request]
+method = "GET"
+path = "/single/cbfad988a16a9fbcc1812bc206afcc1f73dd36de"
+
+[response]
+status = 200
+optional_headers = ["set-cookie"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "text/html; charset=utf-8"
+strict-transport-security = "max-age=63072000"

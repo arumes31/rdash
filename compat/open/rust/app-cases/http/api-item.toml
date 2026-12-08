@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/api/item"
+
+[response]
+status = 200
+optional_headers = ["set-cookie"]
+
+[response.headers]
+access-control-allow-origin = "*"
+cache-control = "no-cache, private"
+content-type = "application/json"
+strict-transport-security = "max-age=63072000"

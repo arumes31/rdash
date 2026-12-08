@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/search?provider=google&q=rust+lang"
+
+[response]
+status = 302
+optional_headers = ["set-cookie"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "text/html; charset=utf-8"
+location = "https://www.google.com/search?q=rust+lang"
+strict-transport-security = "max-age=63072000"
