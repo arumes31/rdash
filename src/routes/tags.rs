@@ -311,6 +311,7 @@ async fn show(
         search_form,
         no_apps,
         sortable,
+        uptime: crate::uptime::configured().is_some(),
         page,
     }))
 }

@@ -25,3 +25,38 @@
         </div>
     {%- endif %}
 {% endblock %}
+
+{% block scripts %}
+{%- if uptime %}
+<style>
+.rd-up{display:flex;align-items:center;gap:5px;font-size:11px;opacity:.9;margin-top:2px}
+.rd-up i{width:8px;height:8px;border-radius:50%;background:#9ca3af;flex:none}
+.rd-up.up i{background:#22c55e}.rd-up.maintenance i{background:#3b82f6}.rd-up.pending i{background:#f59e0b}
+.rd-up.down i{background:#ef4444;animation:rdUpPulse 1.2s ease-in-out infinite}
+@keyframes rdUpPulse{50%{box-shadow:0 0 0 4px rgba(239,68,68,.35)}}
+@media (prefers-reduced-motion:reduce){.rd-up.down i{animation:none}}
+</style>
+<script>
+(function () {
+  var names = { up: 'Up', down: 'Down', pending: 'Pending', maintenance: 'Maintenance' };
+  function draw(map) {
+    document.querySelectorAll('.item-container[data-id]').forEach(function (tile) {
+      var s = map[tile.getAttribute('data-id')], details = tile.querySelector('.details');
+      var el = details && details.querySelector('.rd-up');
+      if (!s || !details) { if (el) el.remove(); return; }
+      if (!el) { el = document.createElement('div'); el.innerHTML = '<i></i><span></span>'; details.appendChild(el); }
+      var pct = (Math.floor(s.uptime * 1000) / 10) + '%';
+      el.className = 'rd-up ' + s.status;
+      el.lastChild.textContent = pct;
+      el.title = (names[s.status] || s.status) + ' · ' + pct + ' (24h)' + (s.ping != null ? ' · ' + Math.round(s.ping) + ' ms' : '') + ' · ruptime: ' + s.monitor;
+    });
+  }
+  function load() {
+    fetch('/uptime.json', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : {}; }).then(draw).catch(function () {});
+  }
+  load();
+  setInterval(load, 30000);
+})();
+</script>
+{%- endif %}
+{% endblock %}
