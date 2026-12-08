@@ -204,7 +204,7 @@
 
             $('#websiteiconoptions').on('click', '.iconbutton', function (e) {
                 const src = $('.selecticon', this).attr('src')
-                $('#appimage').html("<img src='"+src+"' /><input type='hidden' name='icon' value='"+src+"' />");
+                setIcon(src);
                 $('#tile-preview .app-icon').attr('src', src);
 
             }).on('click', '.selectclose', function () {
@@ -248,7 +248,8 @@
                     const document = parser.parseFromString(data, 'text/html')
 
                     const links = document.getElementsByTagName('link')
-                    websitedata.title = document.getElementsByTagName('title')[0].innerText
+                    const title = document.getElementsByTagName('title')[0]
+                    websitedata.title = title ? title.innerText : ''
                     const metas = document.getElementsByTagName('meta')
                     const icons = []
 
@@ -301,7 +302,7 @@
                     }
                     websitedata.icons = icons
 
-                    if ($('#appname').val() === '') $('#appname').val(websitedata.title)
+                    if ($('#appname').val() === '' && websitedata.title) $('#appname').val(websitedata.title)
                     if ($('#appurl').val() === '') $('#appurl').val(websiteurl)
                     $('input[name=pinned]').prop('checked', true);
                     // $('#appimage').html("<img src='"+websitedata.icons[0]+"' /><input type='hidden' name='icon' value='"+websitedata.icons[0]+"' />");
@@ -309,12 +310,10 @@
                     $('#tile-preview .title').text($('#appname').val());
                     $('#websiteiconoptions').html('<div class="header"><span>Select Icon</span><span class="selectclose">Close</span></div><div class="results"></div>')
                     icons.forEach(icon => {
-                        $('#websiteiconoptions .results').append(`
-    <div class="iconbutton">
-        <img class="selecticon" src="${icon}" />
-        <span class="icon-name">${icon.split('/').pop()}</span>
-    </div>
-`);
+                        $('#websiteiconoptions .results').append($('<div class="iconbutton">').append(
+                            $('<img class="selecticon">').attr('src', icon),
+                            $('<span class="icon-name">').text(icon.split('/').pop())
+                        ));
                     })
                     console.log(websitedata)
                 })
@@ -326,8 +325,19 @@
                 $(this).parent().next().toggleClass('active')
             })
 
+            // The chosen icon as DOM nodes: a URL is never parsed as HTML.
+            function setIcon(src) {
+                $('#appimage').empty().append(
+                    $('<img>').attr('src', src),
+                    $('<input type="hidden" name="icon">').val(src)
+                );
+            }
+
+            // Bumped per selection: answers for an older one are dropped.
+            var apploadGen = 0;
             function appload(appvalue) {
-                const itemId = $('input[name="item_id"]').val();
+                const gen = ++apploadGen;
+                const itemId = $('#itemform').attr('data-item-id') || '';
                 if(appvalue == 'null') {
                     $('#sapconfig').html('').hide();
                     $('#tile-preview .app-icon').attr('src', '/img/heimdall-icon-small.png');
@@ -335,8 +345,9 @@
                     $('#sapconfig').html('').hide();
                 } else {
                     $.post('/appload', { app: appvalue, item_id: itemId }, function(data) {
+                        if (gen !== apploadGen) return;
                         // Main details
-                        $('#appimage').html("<img src='"+data.iconview+"' /><input type='hidden' name='icon' value='"+data.iconview+"' />");
+                        setIcon(data.iconview);
                         $('input[name=colour]').val(data.colour);
                         $('select[name=appid]').val(data.appid);
                         hueb.setColor( data.colour );
@@ -350,6 +361,7 @@
                         $('#tile-preview .title').text($('#appname').val());
                         if(data.custom != null) {
                             $.get(base+'view/'+data.custom, function(getdata) {
+                                if (gen !== apploadGen) return;
                                 $('#sapconfig').html(getdata).show();
                                 // Populate fields in the loaded form with description data
                                 if (data.description) {

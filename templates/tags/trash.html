@@ -25,7 +25,7 @@
                         {%- for app in trash %}
                             <tr>
                                 <td>{{ app.title }}</td>
-                                <td>{{ page.t("app.url") }}</td>
+                                <td>{{ app.link }}</td>
                                 <td class="text-center"><a href="/tag/restore/{{ app.id }}" title="{{ page.t("app.restore") }} {{ app.title }}"><i class="fas fa-undo"></i></a></td>
                                 <td class="text-center">
                                         <form method="POST" action="/tags/{{ app.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">

@@ -216,10 +216,34 @@ async fn download_icon(
     url: &str,
     app: Option<&ListApp>,
 ) -> anyhow::Result<Result<String, String>> {
-    let base = url.rsplit('/').next().unwrap_or("");
+    // The extension of the path, not of a query string (`icon.png?v=2`).
+    let path = reqwest::Url::parse(url).map(|u| u.path().to_string());
+    let base = path
+        .as_deref()
+        .unwrap_or(url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
     let Some((_, ext)) = base.rsplit_once('.') else {
         return Ok(Err("Icon URL must have a valid file extension.".into()));
     };
+    // Heimdall names an app's icon after the app list entry, so tiles share one file.
+    let app_icon = app
+        .and_then(|a| a.icon.as_deref())
+        .and_then(|i| i.rsplit('/').next())
+        .filter(|n| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        });
+    // The app's catalog icon already on disk: no download (works offline).
+    if let Some(name) = app_icon
+        && base == name
+        && state.config.www_dir().join("icons").join(name).is_file()
+    {
+        return Ok(Ok(format!("icons/{name}")));
+    }
     let fetched = match uploads::safe_fetch(url, uploads::MAX_IMAGE).await {
         Err(Blocked(m)) => return Ok(Err(format!("Icon URL is not allowed: {m}"))),
         Ok(f) => f,
@@ -233,16 +257,6 @@ async fn download_icon(
     let Some(sniffed) = uploads::sniff_image(&f.body, ext == "svg").filter(|_| allowed) else {
         return Ok(Err("Icon must be an image.".into()));
     };
-    // Heimdall names an app's icon after the app list entry, so tiles share one file.
-    let app_icon = app
-        .and_then(|a| a.icon.as_deref())
-        .and_then(|i| i.rsplit('/').next())
-        .filter(|n| {
-            !n.is_empty()
-                && !n.starts_with('.')
-                && n.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        });
     if let Some(name) = app_icon {
         let path = state.config.www_dir().join("icons").join(name);
         if !path.exists() {
@@ -268,6 +282,8 @@ async fn valid_tag_ids(
 ) -> anyhow::Result<Vec<i64>> {
     let raw: Vec<Value> = match tags {
         Some(Value::Array(a)) => a.clone(),
+        // `tags[0]=3&tags[1]=7`: a PHP indexed array.
+        Some(Value::Object(o)) => o.values().cloned().collect(),
         Some(Value::Null) | None => vec![],
         Some(v) => vec![v.clone()],
     };
@@ -290,6 +306,19 @@ async fn valid_tag_ids(
     Ok(ids)
 }
 
+/// The `title` and `url` rules of storelogic. Unlike Heimdall, a URL that runs script
+/// when followed (`javascript:`, ...) is refused: tiles are shared between users.
+fn validate_item(input: &Input, errors: &mut Errors) {
+    validate_title(input, errors);
+    match input.s("url") {
+        None => errors.push(("url", "The url field is required.".into())),
+        Some(u) if items::is_active_url(&u) => {
+            errors.push(("url", "The url field format is invalid.".into()))
+        }
+        _ => {}
+    }
+}
+
 /// ItemController::storelogic: validates, handles the icon, stores the item and its tags.
 async fn store_logic(
     state: &AppState,
@@ -298,10 +327,7 @@ async fn store_logic(
     existing: Option<&Item>,
 ) -> anyhow::Result<Result<i64, Errors>> {
     let mut errors = Errors::new();
-    validate_title(input, &mut errors);
-    if input.s("url").is_none() {
-        errors.push(("url", "The url field is required.".into()));
-    }
+    validate_item(input, &mut errors);
     let upload = validate_file(input, true, &mut errors);
     if !errors.is_empty() {
         return Ok(Err(errors));
@@ -339,24 +365,37 @@ async fn store_logic(
             .unwrap_or(Value::Null);
         c.insert("password".into(), stored);
     }
-    it.description = config.map(|c| php_json(&c));
     it.class = match (appid.as_deref(), &application) {
         (Some(a), Some(app)) if a != "null" => app.class.clone(),
         _ => None,
     };
+    it.description = match existing {
+        // No config sent for the same app (a tile rdash has no config form for): keep the
+        // stored one rather than wiping config Heimdall wrote.
+        Some(item)
+            if !input.has("config")
+                && (item.appid == it.appid || (item.class.is_some() && item.class == it.class)) =>
+        {
+            item.description.clone()
+        }
+        _ => config.map(|c| php_json(&c)),
+    };
 
+    let tags = valid_tag_ids(state, user_id, input.map.get("tags")).await?;
+    // Item, order and tags in one transaction: a failing tag write leaves no half-saved item.
+    let mut tx = state.db.begin().await?;
     let id = match existing {
         Some(item) => {
-            items::update(&state.db, item.id, &it).await?;
+            items::update(&mut *tx, item.id, &it).await?;
             item.id
         }
-        None => items::insert(&state.db, &it).await?,
+        None => items::insert(&mut *tx, &it).await?,
     };
     if let Some(order) = input.s("order").and_then(|o| o.parse().ok()) {
-        items::set_order(&state.db, id, order).await?;
+        items::set_order(&mut *tx, id, order).await?;
     }
-    let tags = valid_tag_ids(state, user_id, input.map.get("tags")).await?;
-    items::set_tags(&state.db, id, &tags).await?;
+    items::set_tags(&mut tx, id, &tags).await?;
+    tx.commit().await?;
     Ok(Ok(id))
 }
 
@@ -628,8 +667,8 @@ async fn edit(
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
     match items::find(&state.db, user.id, id).await? {
-        Some(item) => form_page(&state, &session, &user, Some(item)).await,
-        None => Ok(StatusCode::NOT_FOUND.into_response()),
+        Some(item) if !item.is_tag() => form_page(&state, &session, &user, Some(item)).await,
+        _ => Ok(StatusCode::NOT_FOUND.into_response()),
     }
 }
 
@@ -662,7 +701,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(item) = find_editable(&state, user.id, id).await? else {
+    let Some(item) = find_editable(&state, user.id, id, items::TYPE_ITEM).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let input = read_input(&headers, &body).await;
@@ -681,25 +720,29 @@ pub(crate) async fn flash(state: &AppState, session: &Session, key: &str) -> any
     Ok(())
 }
 
-/// An item or tag the user may change: never the dashboard tag (id 0), which the
-/// whole app relies on.
+/// An item (or tag, by `item_type`) the user may change: never the dashboard tag (id 0),
+/// which the whole app relies on.
 pub(crate) async fn find_editable(
     state: &AppState,
     user_id: i64,
     id: i64,
+    item_type: i64,
 ) -> sqlx::Result<Option<Item>> {
     if id == items::DASHBOARD_TAG {
         return Ok(None);
     }
-    items::find(&state.db, user_id, id).await
+    let found = items::find(&state.db, user_id, id).await?;
+    Ok(found.filter(|i| i.item_type == item_type))
 }
 
-/// `destroy`: soft delete, or permanent with a truthy `force`.
+/// `destroy`: soft delete, or permanent with a truthy `force` (trashed rows only).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn delete_item(
     state: &AppState,
     session: &Session,
     user_id: i64,
     id: i64,
+    item_type: i64,
     headers: &HeaderMap,
     body: &[u8],
     back_to: &str,
@@ -709,14 +752,18 @@ pub(crate) async fn delete_item(
     }
     let input = read_input(headers, body).await;
     if input.map.get("force").is_some_and(php_bool) {
-        if items::find_with_trashed(&state.db, user_id, id)
+        let trashed = items::find_with_trashed(&state.db, user_id, id)
             .await?
-            .is_some()
-        {
-            items::force_delete(&state.db, id).await?;
+            .filter(|i| i.item_type == item_type);
+        // A stale trash page must not delete a row restored meanwhile.
+        if trashed.is_none() || !items::force_delete(&state.db, id).await? {
+            return Ok(StatusCode::NOT_FOUND.into_response());
         }
     } else {
-        if items::find(&state.db, user_id, id).await?.is_none() {
+        if find_editable(state, user_id, id, item_type)
+            .await?
+            .is_none()
+        {
             return Ok(StatusCode::NOT_FOUND.into_response());
         }
         items::soft_delete(&state.db, id).await?;
@@ -733,7 +780,17 @@ async fn destroy(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    delete_item(&state, &session, user.id, id, &headers, &body, "/items").await
+    delete_item(
+        &state,
+        &session,
+        user.id,
+        id,
+        items::TYPE_ITEM,
+        &headers,
+        &body,
+        "/items",
+    )
+    .await
 }
 
 pub(crate) async fn restore_item(
@@ -741,11 +798,12 @@ pub(crate) async fn restore_item(
     session: &Session,
     user_id: i64,
     id: i64,
+    item_type: i64,
     back_to: &str,
 ) -> Result<Response, AppError> {
     if items::find_with_trashed(&state.db, user_id, id)
         .await?
-        .is_some()
+        .is_some_and(|i| i.item_type == item_type)
     {
         items::restore(&state.db, id).await?;
     }
@@ -759,7 +817,7 @@ async fn restore(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    restore_item(&state, &session, user.id, id, "/items").await
+    restore_item(&state, &session, user.id, id, items::TYPE_ITEM, "/items").await
 }
 
 async fn set_pin(
@@ -805,25 +863,34 @@ async fn pintoggle(
     }) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    items::set_pinned(db, item.id, !item.pinned).await?;
     if !crate::db::truthy(p.get("ajax").map(String::as_str)) {
+        items::toggle_pinned(db, item.id).await?;
         return Ok(view::redirect("/"));
     }
+    // The AJAX answer is the tag's sortable: check the tag before changing anything.
     let tag_id: i64 = p.get("tag").and_then(|t| t.parse().ok()).unwrap_or(0);
     let Some(tag) = items::find(db, user.id, tag_id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let mut apps = if tag_id == 0 {
-        items::pinned_tags(db, user.id).await?
-    } else {
-        vec![]
-    };
-    for a in items::children(db, user.id, tag.id, true).await? {
-        if !apps.iter().any(|x| x.id == a.id) {
-            apps.push(a);
-        }
-    }
+    items::toggle_pinned(db, item.id).await?;
     let page = Page::load(&state, &session, &user, "items.pintoggle").await?;
+    let tags_mode = page.settings.get("treat_tags_as") == Some("tags");
+    let apps = if tag_id == 0 && tags_mode {
+        // What the dashboard shows in Tags mode: every pinned app, whatever its tags.
+        items::apps(db, user.id, true).await?
+    } else {
+        let mut apps = if tag_id == 0 {
+            items::pinned_tags(db, user.id).await?
+        } else {
+            vec![]
+        };
+        for a in items::children(db, user.id, tag.id, true).await? {
+            if !apps.iter().any(|x| x.id == a.id) {
+                apps.push(a);
+            }
+        }
+        apps
+    };
     let tiles = TileBuilder::load(&state, &page).await?;
     Ok(view::render(&SortableTemplate {
         treat_tags_as: String::new(),
@@ -1190,6 +1257,12 @@ async fn api_store(
     body: Bytes,
 ) -> Result<Response, AppError> {
     let mut input = read_input(&headers, &body).await;
+    // Validate before resolve_tags creates tags, so a rejected item leaves none behind.
+    let mut errors = Errors::new();
+    validate_item(&input, &mut errors);
+    if !errors.is_empty() {
+        return Ok(invalid(&headers, &session, errors));
+    }
     if let Some(tags) = input.map.get("tags").cloned() {
         let ids = resolve_tags(&state, user.id, &tags).await?;
         input.map.insert("tags".into(), ids.into());

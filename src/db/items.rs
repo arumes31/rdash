@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 /// The home dashboard tag (title `app.dashboard`, id 0).
 pub const DASHBOARD_TAG: i64 = 0;
@@ -75,6 +75,9 @@ impl Item {
     pub fn link(&self) -> String {
         if self.is_tag() {
             format!("/tag/{}", self.url)
+        } else if is_active_url(&self.url) {
+            // Rows saved before the check (or by Heimdall) render, but never run script.
+            "#".into()
         } else {
             self.url.clone()
         }
@@ -124,6 +127,19 @@ impl Item {
             .and_then(|c| c.get("enabled").map(php_bool))
             .unwrap_or(false)
     }
+}
+
+/// A URL whose scheme runs code when followed (`javascript:`, `data:`, `vbscript:`), read the
+/// way browsers do: leading spaces/controls skipped, tabs and newlines inside ignored.
+pub fn is_active_url(url: &str) -> bool {
+    let scheme: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take_while(|c| *c != ':')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    url.contains(':') && matches!(scheme.as_str(), "javascript" | "data" | "vbscript")
 }
 
 /// PHP `(bool)` of a decoded JSON value.
@@ -215,13 +231,15 @@ pub async fn children(
     tag_id: i64,
     pinned_only: bool,
 ) -> sqlx::Result<Vec<Item>> {
+    // EXISTS, not a JOIN: item_tag has no unique key, so a pair attached twice is one child.
     const PINNED: &str = concat!(
-        "SELECT i.* FROM items i JOIN item_tag it ON it.item_id = i.id WHERE it.tag_id = ?2 AND i.pinned = 1 AND ",
+        "SELECT i.* FROM items i WHERE EXISTS (SELECT 1 FROM item_tag it WHERE it.item_id = i.id AND it.tag_id = ?2) \
+         AND i.pinned = 1 AND ",
         scope!(),
         by_order!()
     );
     const ALL: &str = concat!(
-        "SELECT i.* FROM items i JOIN item_tag it ON it.item_id = i.id WHERE it.tag_id = ?2 AND ",
+        "SELECT i.* FROM items i WHERE EXISTS (SELECT 1 FROM item_tag it WHERE it.item_id = i.id AND it.tag_id = ?2) AND ",
         scope!(),
         by_order!()
     );
@@ -371,7 +389,7 @@ pub struct ItemInput {
 }
 
 /// Inserts an item (Eloquent sets both timestamps, `order` defaults to 0). Returns the id.
-pub async fn insert(pool: &SqlitePool, it: &ItemInput) -> sqlx::Result<i64> {
+pub async fn insert<'e>(db: impl sqlx::SqliteExecutor<'e>, it: &ItemInput) -> sqlx::Result<i64> {
     let res = sqlx::query(
         "INSERT INTO items (title, colour, icon, url, description, pinned, type, user_id, class, appid, \
          appdescription, role, created_at, updated_at) \
@@ -389,13 +407,17 @@ pub async fn insert(pool: &SqlitePool, it: &ItemInput) -> sqlx::Result<i64> {
     .bind(&it.appid)
     .bind(&it.appdescription)
     .bind(&it.role)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(res.last_insert_rowid())
 }
 
 /// Updates the form fields of an item (not `user_id`, as Heimdall excludes it).
-pub async fn update(pool: &SqlitePool, id: i64, it: &ItemInput) -> sqlx::Result<()> {
+pub async fn update<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    id: i64,
+    it: &ItemInput,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE items SET title = ?, colour = ?, icon = ?, url = ?, description = ?, pinned = ?, type = ?, \
          class = ?, appid = ?, appdescription = ?, role = ?, updated_at = datetime('now') WHERE id = ?",
@@ -412,7 +434,7 @@ pub async fn update(pool: &SqlitePool, id: i64, it: &ItemInput) -> sqlx::Result<
     .bind(&it.appdescription)
     .bind(&it.role)
     .bind(id)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -426,11 +448,26 @@ pub async fn set_pinned(pool: &SqlitePool, id: i64, pinned: bool) -> sqlx::Resul
     Ok(())
 }
 
-pub async fn set_order(pool: &SqlitePool, id: i64, order: i64) -> sqlx::Result<()> {
+/// Flips `pinned` in one statement, so concurrent toggles cannot cancel each other out.
+pub async fn toggle_pinned(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE items SET pinned = CASE WHEN pinned THEN 0 ELSE 1 END, updated_at = datetime('now') WHERE id = ?",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_order<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    id: i64,
+    order: i64,
+) -> sqlx::Result<()> {
     sqlx::query("UPDATE items SET \"order\" = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(order)
         .bind(id)
-        .execute(pool)
+        .execute(db)
         .await?;
     Ok(())
 }
@@ -453,13 +490,14 @@ pub async fn restore(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Permanent delete; item_tag rows go with it (ON DELETE CASCADE).
-pub async fn force_delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM items WHERE id = ?")
+/// Permanent delete of a trashed row; item_tag rows go with it (ON DELETE CASCADE).
+/// False when the row is not (or no longer) in the trash.
+pub async fn force_delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+    let res = sqlx::query("DELETE FROM items WHERE id = ? AND deleted_at IS NOT NULL")
         .bind(id)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }
 
 /// Tag ids of an item (item_tag).
@@ -470,12 +508,15 @@ pub async fn tag_ids(pool: &SqlitePool, item_id: i64) -> sqlx::Result<Vec<i64>> 
         .await
 }
 
-/// `parents()->sync($tags)`: replaces the item's tags.
-pub async fn set_tags(pool: &SqlitePool, item_id: i64, tag_ids: &[i64]) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+/// `parents()->sync($tags)`: replaces the item's tags (run it inside the caller's transaction).
+pub async fn set_tags(
+    conn: &mut SqliteConnection,
+    item_id: i64,
+    tag_ids: &[i64],
+) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM item_tag WHERE item_id = ?")
         .bind(item_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     for tag in tag_ids {
         sqlx::query(
@@ -483,10 +524,10 @@ pub async fn set_tags(pool: &SqlitePool, item_id: i64, tag_ids: &[i64]) -> sqlx:
         )
         .bind(item_id)
         .bind(tag)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 /// Item::tags() / parents: the tags of an item visible to the user, by id.
@@ -550,6 +591,28 @@ mod tests {
         let tags = vec![(0, String::new()), (3, "media".into()), (4, "0".into())];
         assert_eq!(tag_class(&tags), "tag-0-dash tag-media");
         assert_eq!(tag_class(&[]), "");
+    }
+
+    #[test]
+    fn active_urls() {
+        for u in [
+            "javascript:alert(1)",
+            " JavaScript:x",
+            "java\tscript:x",
+            "data:text/html,x",
+            "vbscript:x",
+        ] {
+            assert!(is_active_url(u), "{u}");
+        }
+        for u in [
+            "https://a.test",
+            "/relative",
+            "a.test/javascript:",
+            "javascript",
+            "mailto:a@b",
+        ] {
+            assert!(!is_active_url(u), "{u}");
+        }
     }
 
     #[test]

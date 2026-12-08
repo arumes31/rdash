@@ -33,7 +33,7 @@
                         {%- for app in apps %}
                             <tr>
                                 <td>{{ app.title }}</td>
-                                <td><a href="{{ app.url }}">{{ app.link }}</a></td>
+                                <td><a href="{{ app.link }}">{{ app.url }}</a></td>
                                 <td>{{ app.tags }}</td>
                                 <td class="text-center"><a href="/items/{{ app.id }}/edit" title="{{ page.t("app.settings.edit") }} {{ app.title }}"><i class="fas fa-edit"></i></a></td>
                                 <td class="text-center">

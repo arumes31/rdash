@@ -427,12 +427,19 @@ async fn soft_delete_restore_and_force_delete() {
         .unwrap();
     assert!(deleted.is_none());
 
-    let res = app
-        .post_form(
-            "/items/5",
-            &format!("_token={token}&_method=DELETE&force=1"),
-        )
+    // A stale trash page cannot permanently delete the restored row.
+    let force = format!("_token={token}&_method=DELETE&force=1");
+    let res = app.post_form("/items/5", &force).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE id = 5")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+
+    app.post_form("/items/5", &format!("_token={token}&_method=DELETE"))
         .await;
+    let res = app.post_form("/items/5", &force).await;
     assert_eq!(res.status, StatusCode::FOUND);
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_tag WHERE item_id = 5")
         .fetch_one(&db)
@@ -660,4 +667,171 @@ async fn websitelookup_refuses_bad_and_internal_urls() {
         .status,
         StatusCode::FORBIDDEN
     );
+}
+
+async fn post_json(app: &mut App, uri: &str, json: serde_json::Value, token: Option<&str>) -> Res {
+    let mut req = Request::post(uri).header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        req = req.header("x-csrf-token", t);
+    }
+    app.send(req.body(Body::from(json.to_string())).unwrap())
+        .await
+}
+
+#[tokio::test]
+async fn active_url_schemes_are_refused_and_never_linked() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    let res = app
+        .post_form(
+            "/items",
+            &format!("_token={token}&title=X&url=+JavaScript%3Aalert(1)&tags%5B%5D=0"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert!(
+        app.get("/")
+            .await
+            .body
+            .contains("The url field format is invalid.")
+    );
+    // A row Heimdall saved still renders, without the script link.
+    let db = app.db().await;
+    insert_item(&db, 5, "Old", true, 0).await;
+    sqlx::query("UPDATE items SET url = 'javascript:alert(1)' WHERE id = 5")
+        .execute(&db)
+        .await
+        .unwrap();
+    for page in ["/", "/items"] {
+        let body = app.get(page).await.body;
+        assert!(body.contains("Old"), "{page}");
+        assert!(!body.contains("href=\"javascript:"), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn item_saves_keep_types_tags_and_config() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_tag(&db, 3, "Media", "media").await;
+    insert_item(&db, 5, "Player", true, 0).await;
+    sqlx::query("UPDATE items SET appid = 'noadapter', description = '{\"x\":1}' WHERE id = 5")
+        .execute(&db)
+        .await
+        .unwrap();
+    let token = app.csrf().await;
+
+    // tags[0]=..&tags[1]=.. (a PHP indexed array) assigns both; a tile rdash renders no
+    // config form for keeps its stored config.
+    let res = app
+        .post_form(
+            "/items/5",
+            &format!(
+                "_token={token}&_method=PATCH&title=Player2&url=https://p.test&appid=noadapter&tags%5B0%5D=0&tags%5B1%5D=3"
+            ),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND, "{}", res.body);
+    let (title, desc): (String, Option<String>) =
+        sqlx::query_as("SELECT title, description FROM items WHERE id = 5")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        (title.as_str(), desc.as_deref()),
+        ("Player2", Some(r#"{"x":1}"#))
+    );
+    let tags: Vec<i64> =
+        sqlx::query_scalar("SELECT tag_id FROM item_tag WHERE item_id = 5 ORDER BY tag_id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(tags, vec![0, 3]);
+
+    // Apps and tags stay on their own routes.
+    assert_eq!(app.get("/tags/5/edit").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get("/items/3/edit").await.status, StatusCode::NOT_FOUND);
+    let res = app
+        .post_form(
+            "/tags/5",
+            &format!("_token={token}&_method=PATCH&title=Hijack"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = app
+        .post_form("/items/3", &format!("_token={token}&_method=DELETE"))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // A posted type cannot turn a tag into an app.
+    let res = app
+        .post_form(
+            "/tags/3",
+            &format!("_token={token}&_method=PATCH&title=Films&type=0"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    let ty: i64 = sqlx::query_scalar("SELECT type FROM items WHERE id = 3")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(ty, 1);
+
+    // Attached twice, shown once.
+    for _ in 0..2 {
+        assert_eq!(app.get("/tag/add/3/5").await.body, "1");
+    }
+    let body = app.get("/tag/films").await.body;
+    assert_eq!(body.matches("data-name=\"Player2\"").count(), 1, "{body}");
+}
+
+#[tokio::test]
+async fn pin_toggle_in_tags_mode_and_missing_tag() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_tag(&db, 3, "Media", "media").await;
+    insert_item(&db, 5, "Home", true, 0).await;
+    insert_item(&db, 6, "Elsewhere", true, 3).await;
+    sqlx::query("UPDATE settings SET value = 'tags' WHERE key = 'treat_tags_as'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let pinned = |db: SqlitePool| async move {
+        sqlx::query_scalar::<_, bool>("SELECT pinned FROM items WHERE id = 5")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    // Tags mode lists every pinned app, so the AJAX answer must too.
+    let res = app.get("/items/pintoggle/5/1/0").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains("Elsewhere"), "{}", res.body);
+    assert!(!pinned(db.clone()).await);
+    // A missing tag answers 404 and changes nothing.
+    let res = app.get("/items/pintoggle/5/1/999").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert!(!pinned(db.clone()).await);
+}
+
+#[tokio::test]
+async fn api_import_validates_before_creating_tags_and_reads_json_token() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    let token = app.csrf().await;
+    let item = serde_json::json!({"title": "No URL", "tags": ["Orphan"]});
+    let res = post_json(&mut app, "/api/item", item, Some(&token)).await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE title = 'Orphan'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+
+    // `_token` in a JSON body counts, as in Laravel; a wrong one does not.
+    let item = serde_json::json!({"_token": token, "title": "J", "url": "https://j.test"});
+    let res = post_json(&mut app, "/api/item", item, None).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let item = serde_json::json!({"_token": "nope", "title": "J", "url": "https://j.test"});
+    let res = post_json(&mut app, "/api/item", item, None).await;
+    assert_eq!(res.status.as_u16(), 419);
 }

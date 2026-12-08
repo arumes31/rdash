@@ -115,7 +115,10 @@ async fn edit(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    let Some(tag) = items::find(&state.db, user.id, id).await? else {
+    let Some(tag) = items::find(&state.db, user.id, id)
+        .await?
+        .filter(|t| t.is_tag())
+    else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let page = Page::load(&state, &session, &user, "tags.edit").await?;
@@ -182,12 +185,14 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(tag) = find_editable(&state, user.id, id).await? else {
+    let Some(tag) = find_editable(&state, user.id, id, items::TYPE_TAG).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     match tag_input(&state, &headers, &body, input_of(&tag)).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
-        Ok(it) => {
+        Ok(mut it) => {
+            // A posted `type` must not turn the tag into an app (its pivots point at it).
+            it.item_type = items::TYPE_TAG;
             items::update(&state.db, tag.id, &it).await?;
             flash(&state, &session, "app.alert.success.tag_updated").await?;
             Ok(view::redirect("/"))
@@ -203,7 +208,17 @@ async fn destroy(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    delete_item(&state, &session, user.id, id, &headers, &body, "/tags").await
+    delete_item(
+        &state,
+        &session,
+        user.id,
+        id,
+        items::TYPE_TAG,
+        &headers,
+        &body,
+        "/tags",
+    )
+    .await
 }
 
 async fn restore(
@@ -212,7 +227,7 @@ async fn restore(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    restore_item(&state, &session, user.id, id, "/tags").await
+    restore_item(&state, &session, user.id, id, items::TYPE_TAG, "/tags").await
 }
 
 /// `/tag/add/{tag}/{item}`: tags an app (not a tag); answers 1 or 0.
