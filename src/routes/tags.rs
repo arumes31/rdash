@@ -312,6 +312,7 @@ async fn show(
         no_apps,
         sortable,
         uptime: crate::uptime::configured().is_some(),
+        hive: None,
         page,
     }))
 }

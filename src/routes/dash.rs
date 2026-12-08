@@ -53,6 +53,13 @@ async fn dash(
     }
 
     let tiles = TileBuilder::load(&state, &page).await?;
+    let hive = if crate::hive::enabled() {
+        let pinned = items::apps(db, user.id, true).await?;
+        let tags = crate::hive::tags(db, user.id).await?;
+        Some(crate::hive::json(&pinned, &tiles, &tags))
+    } else {
+        None
+    };
     let sortable = SortableTemplate {
         apps: apps.iter().map(|a| tiles.tile(a)).collect(),
         categories: categories
@@ -103,12 +110,13 @@ async fn dash(
     );
     let tpl = DashTemplate {
         default_tag: page.settings.get("default_tag").unwrap_or("").to_string(),
-        has_apps: !sortable.apps.is_empty() || !sortable.categories.is_empty(),
+        has_apps: !sortable.apps.is_empty() || !sortable.categories.is_empty() || hive.is_some(),
         taglist,
         search_form,
         no_apps,
         sortable,
         uptime: crate::uptime::configured().is_some(),
+        hive,
         page,
     };
     Ok(view::render(&tpl))

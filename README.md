@@ -123,6 +123,7 @@ if you want to undo changes made while rdash ran) and start it again.
 | `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client for the login throttle. Unset: the peer address is used |
 | `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`). With the API key below, tiles show each app's availability |
 | `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled in ruptime). Only sent to ruptime, never to the browser |
+| `RDASH_LAYOUT` | unset | `hive` draws the dashboard as a honeycomb (see below); unset keeps Heimdall's tiles |
 
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
 as in Heimdall.
@@ -150,6 +151,22 @@ Heimdall downloads PHP classes for live tile stats; rdash implements them native
 
 Every other application still works as a normal tile (icon, colour, link). Item configuration
 is stored in the same format as Heimdall's, so switching back keeps it.
+
+## Honeycomb dashboard
+
+With `RDASH_LAYOUT=hive` the dashboard shows the pinned apps as one honeycomb instead of tiles.
+
+![Honeycomb dashboard with demo apps](docs/hive.png)
+
+- Each app belongs to the category of its first tag (in tag order); apps without a tag go to *Other*. Every
+  category is one connected region of the honeycomb, in a colour that fits its name (media purple, security
+  red, network teal, monitoring lime, backup amber …).
+- A thin outline marks each category, lightning arcs along the seams where two categories meet, and two
+  lightning dragons fly along every category border, taking the colour of the category they pass.
+- The dot on each hex is the app's ruptime status (see below). Hover or focus a hex to open it sideways:
+  status, 24-hour uptime ring, response time and the live stats of enhanced apps (Tautulli streams and so on).
+- Animations stop when the system asks for reduced motion. Reordering and the pin list stay on the classic
+  layout; manage apps under *Items* and categories under *Tags*.
 
 ## Availability from ruptime
 
