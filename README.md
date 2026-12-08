@@ -72,6 +72,11 @@ if you want to undo changes made while rdash ran) and start it again.
 
 <!-- TODO(core): add log level and any further variables once the crate defines them. -->
 
+rdash uses root-relative URLs and has no `APP_URL` or sub-path setting: serve it at the root of
+its own host name (`dash.example.com`, not `example.com/dash`). Heimdall's `APP_URL` in
+`/config/www/.env` is ignored. Inside the container rdash listens on port 80 as UID 1000, which
+Docker allows by default; on runtimes that do not, set `RDASH_LISTEN=0.0.0.0:8080` and map that.
+
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
 as in Heimdall.
 
