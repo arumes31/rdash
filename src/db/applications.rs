@@ -32,7 +32,7 @@ pub async fn find_by_appid(pool: &SqlitePool, appid: &str) -> sqlx::Result<Optio
 }
 
 /// Insert or update by appid (ProcessApps).
-pub async fn upsert(pool: &SqlitePool, a: &Application) -> sqlx::Result<()> {
+pub async fn upsert<'e>(db: impl sqlx::SqliteExecutor<'e>, a: &Application) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO applications (appid, name, sha, icon, website, license, description, enhanced, \
          tile_background, class, created_at, updated_at) \
@@ -52,7 +52,7 @@ pub async fn upsert(pool: &SqlitePool, a: &Application) -> sqlx::Result<()> {
     .bind(a.enhanced)
     .bind(&a.tile_background)
     .bind(&a.class)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }

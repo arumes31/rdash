@@ -1019,10 +1019,9 @@ async fn search_items(
         None | Some("") | Some("current") => "_self".to_string(),
         Some(t) => t.to_string(),
     };
-    Ok(
-        axum::Json(serde_json::json!({"items": out, "fallback": fallback, "target": target}))
-            .into_response(),
-    )
+    // Laravel's response()->json: PHP json_encode, escaped slashes and all.
+    let body = serde_json::json!({"items": out, "fallback": fallback, "target": target});
+    Ok(json_response(php_json(&body)))
 }
 
 async fn autocomplete(

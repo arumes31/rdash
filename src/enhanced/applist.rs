@@ -162,9 +162,13 @@ pub async fn sync(state: &AppState, source: &str) -> anyhow::Result<usize> {
         .await
         .ok_or_else(|| anyhow::anyhow!("could not fetch {url}"))?;
     let list = parse(&body)?;
+    // One transaction: hundreds of separate commits (an fsync each with Heimdall's rollback
+    // journal) would keep the database locked for readers for seconds.
+    let mut tx = state.db.begin().await?;
     for app in &list.apps {
-        applications::upsert(&state.db, &to_row(app)).await?;
+        applications::upsert(&mut *tx, &to_row(app)).await?;
     }
+    tx.commit().await?;
     let used: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT appid FROM items WHERE appid IS NOT NULL")
             .fetch_all(&state.db)
