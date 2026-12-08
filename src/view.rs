@@ -39,9 +39,38 @@ impl IntoResponse for AppError {
     }
 }
 
-/// Laravel's `redirect()`: 302 Found.
+/// PHP `htmlspecialchars` (ENT_QUOTES): for HTML built outside askama templates.
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#039;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Laravel's `redirect()`: 302 Found with Symfony's small HTML body. The Location stays
+/// as given (relative), so redirects work behind proxies that rewrite `Host`.
 pub fn redirect(to: &str) -> Response {
-    (StatusCode::FOUND, [(axum::http::header::LOCATION, to)]).into_response()
+    let u = esc(to);
+    let body = format!(
+        "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        \
+         <meta http-equiv=\"refresh\" content=\"0;url='{u}'\" />\n\n        \
+         <title>Redirecting to {u}</title>\n    </head>\n    <body>\n        \
+         Redirecting to <a href=\"{u}\">{u}</a>.\n    </body>\n</html>"
+    );
+    (
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, to)],
+        Html(body),
+    )
+        .into_response()
 }
 
 pub fn render(t: &impl Template) -> Response {

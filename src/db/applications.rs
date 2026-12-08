@@ -24,22 +24,9 @@ pub async fn all(pool: &SqlitePool) -> sqlx::Result<Vec<Application>> {
         .await
 }
 
-pub async fn count(pool: &SqlitePool) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM applications")
-        .fetch_one(pool)
-        .await
-}
-
 pub async fn find_by_appid(pool: &SqlitePool, appid: &str) -> sqlx::Result<Option<Application>> {
     sqlx::query_as("SELECT * FROM applications WHERE appid = ?")
         .bind(appid)
-        .fetch_optional(pool)
-        .await
-}
-
-pub async fn find_by_name(pool: &SqlitePool, name: &str) -> sqlx::Result<Option<Application>> {
-    sqlx::query_as("SELECT * FROM applications WHERE name = ?")
-        .bind(name)
         .fetch_optional(pool)
         .await
 }

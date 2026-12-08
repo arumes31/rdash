@@ -8,11 +8,12 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
+use super::items::validate_file;
 use crate::auth::{RequireAdmin, Session};
 use crate::db::truthy;
 use crate::db::users::{self, User, UserInput};
 use crate::state::AppState;
-use crate::upload::{self, Form};
+use crate::uploads::{self, Input, read_input};
 use crate::view::{self, AppError, Page};
 
 pub fn routes() -> Router<AppState> {
@@ -24,7 +25,7 @@ pub fn routes() -> Router<AppState> {
             get(show).put(update).patch(update).delete(destroy),
         )
         .route("/users/{id}/edit", get(edit))
-        .layer(DefaultBodyLimit::max(upload::MAX_BODY))
+        .layer(DefaultBodyLimit::max(uploads::MAX_BODY))
 }
 
 #[derive(Template)]
@@ -107,7 +108,7 @@ async fn show(_: RequireAdmin) -> StatusCode {
 }
 
 /// Laravel's validation rules of store/update, with its default messages.
-async fn validate(state: &AppState, form: &Form, id: Option<i64>) -> anyhow::Result<Vec<String>> {
+async fn validate(state: &AppState, form: &Input, id: Option<i64>) -> anyhow::Result<Vec<String>> {
     let mut errors = vec![];
     match form.get("username") {
         None => errors.push("The username field is required.".into()),
@@ -130,18 +131,14 @@ async fn validate(state: &AppState, form: &Form, id: Option<i64>) -> anyhow::Res
         }
         _ => {}
     }
-    if let Some(p) = form.raw("password")
-        && form.raw("password_confirmation") != Some(p)
+    if let Some(p) = form.get("password")
+        && form.get("password_confirmation") != Some(p)
     {
         errors.push("The password field confirmation does not match.".into());
     }
-    if let Some(f) = form.file("file") {
-        if f.len() > upload::MAX_IMAGE {
-            errors.push("The file failed to upload.".into());
-        } else if upload::sniff(f).is_none() {
-            errors.push("The file field must be an image.".into());
-        }
-    }
+    let mut file_errors = vec![];
+    validate_file(form, true, &mut file_errors);
+    errors.extend(file_errors.into_iter().map(|e| e.1));
     Ok(errors)
 }
 
@@ -172,7 +169,7 @@ fn uuid_v4() -> String {
 async fn input<'a>(
     state: &AppState,
     session: &Session,
-    form: &'a Form,
+    form: &'a Input,
     existing: Option<&User>,
     back: &str,
 ) -> Result<Result<UserInput<'a>, Response>, AppError> {
@@ -181,11 +178,8 @@ async fn input<'a>(
         session.flash_errors(errors);
         return Ok(Err(view::redirect(back)));
     }
-    let avatar = match form.file("file") {
-        Some(f) => {
-            let dir = state.config.www_dir().join("avatars");
-            Some(format!("avatars/{}", upload::save_image(&dir, f).await?))
-        }
+    let avatar = match validate_file(form, true, &mut vec![]) {
+        Some((data, ext)) => Some(uploads::store_image(&state.config, "avatars", data, ext).await?),
         None => None,
     };
     let autologin = if truthy(form.get("autologin_allow")) {
@@ -200,7 +194,7 @@ async fn input<'a>(
     Ok(Ok(UserInput {
         username: form.get("username").unwrap_or_default(),
         email: form.get("email").unwrap_or_default(),
-        password: match form.raw("password") {
+        password: match form.get("password") {
             Some(p) => Some(users::hash_password(p)?),
             None => None,
         },
@@ -222,7 +216,7 @@ async fn store(
     RequireAdmin(_): RequireAdmin,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let form = Form::parse(&headers, body).await;
+    let form = read_input(&headers, &body).await;
     let u = match input(&state, &session, &form, None, "/users/create").await? {
         Ok(u) => u,
         Err(back) => return Ok(back),
@@ -244,7 +238,7 @@ async fn update(
     let Some(user) = users::find(&state.db, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let form = Form::parse(&headers, body).await;
+    let form = read_input(&headers, &body).await;
     let back = format!("/users/{id}/edit");
     let u = match input(&state, &session, &form, Some(&user), &back).await? {
         Ok(u) => u,

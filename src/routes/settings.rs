@@ -14,9 +14,9 @@ use crate::auth::{RequireUser, Session};
 use crate::db::settings::{self, Setting};
 use crate::db::users::User;
 use crate::db::{items, truthy};
-use crate::search::esc;
 use crate::state::AppState;
-use crate::upload::{self, Form, UploadError};
+use crate::uploads::{self, Upload, read_input};
+use crate::view::esc;
 use crate::view::{self, AppError, Page};
 
 pub fn routes() -> Router<AppState> {
@@ -24,7 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/settings", get(index))
         .route("/settings/edit/{id}", get(edit).patch(update))
         .route("/settings/clear/{id}", get(clear))
-        .layer(DefaultBodyLimit::max(upload::MAX_BODY))
+        .layer(DefaultBodyLimit::max(uploads::MAX_BODY))
 }
 
 struct Row {
@@ -91,8 +91,8 @@ async fn options(
 ) -> anyhow::Result<Vec<(String, String)>> {
     Ok(match s.key.as_str() {
         "search_provider" => crate::search::providers(state)
-            .into_iter()
-            .map(|(_, p)| (p.id, p.name))
+            .iter()
+            .map(|(_, p)| (p.id.clone(), p.name.clone()))
             .collect(),
         "default_tag" => {
             // Setting::defaultTagOptions: the home dashboard first, then tags by title.
@@ -272,7 +272,7 @@ async fn edit(
     Ok(view::render(&EditTemplate {
         id: s.id,
         is_image: s.setting_type == "image",
-        max_upload: format_bytes(upload::MAX_IMAGE),
+        max_upload: format_bytes(uploads::MAX_IMAGE),
         label: s.label,
         edit_value,
         page,
@@ -300,23 +300,23 @@ async fn update(
     if s.system {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let form = Form::parse(&headers, body).await;
+    let form = read_input(&headers, &body).await;
     let value = if s.setting_type == "image" {
-        let Some(file) = form.file("value") else {
+        let Some(Upload::Data(file)) = form.file("value") else {
             return fail("file_too_big");
         };
-        let dir = state.config.www_dir().join("backgrounds");
-        match upload::save_image(&dir, file).await {
-            Ok(name) => Some(format!("backgrounds/{name}")),
-            Err(UploadError::NotImage) => return fail("The value field must be an image."),
-            Err(UploadError::TooBig) => return fail("file_too_big"),
-            Err(UploadError::Io(e)) => {
+        let Some(ext) = uploads::sniff_image(file, true) else {
+            return fail("The value field must be an image.");
+        };
+        match uploads::store_image(&state.config, "backgrounds", file, ext).await {
+            Ok(path) => Some(path),
+            Err(e) => {
                 tracing::error!("storing background: {e}");
                 return fail("file_not_stored");
             }
         }
     } else {
-        form.get("value").map(str::to_string)
+        form.s("value")
     };
     settings::set_user_value(&state.db, s.id, user.id, value.as_deref()).await?;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.setting_updated"));

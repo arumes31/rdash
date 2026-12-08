@@ -107,17 +107,3 @@ pub async fn set_user_value(
     .await?;
     Ok(())
 }
-
-/// Sets the global value (system settings).
-pub async fn set_value(
-    pool: &SqlitePool,
-    setting_id: i64,
-    value: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE settings SET value = ? WHERE id = ?")
-        .bind(value)
-        .bind(setting_id)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
