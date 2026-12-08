@@ -17,6 +17,7 @@ pub struct AppState {
     pub i18n: &'static I18n,
     pub http: reqwest::Client,
     pub limiter: Arc<RateLimiter>,
+    pub apps: Arc<crate::enhanced::applist::Apps>,
 }
 
 impl FromRef<AppState> for Key {
@@ -45,13 +46,6 @@ impl RateLimiter {
         true
     }
 
-    /// True when `key` already used up `max` hits in the current window (does not count).
-    pub fn too_many(&self, key: &str, max: u32, window: Duration) -> bool {
-        let hits = self.hits.lock().unwrap();
-        hits.get(key)
-            .is_some_and(|(start, n)| start.elapsed() < window && *n >= max)
-    }
-
     pub fn clear(&self, key: &str) {
         self.hits.lock().unwrap().remove(key);
     }
@@ -67,7 +61,6 @@ mod tests {
         let w = Duration::from_secs(60);
         assert!(l.hit("k", 2, w));
         assert!(l.hit("k", 2, w));
-        assert!(l.too_many("k", 2, w));
         assert!(!l.hit("k", 2, w));
         l.clear("k");
         assert!(l.hit("k", 2, w));
