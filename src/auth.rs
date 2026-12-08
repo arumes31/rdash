@@ -468,10 +468,18 @@ fn in_net(ip: IpAddr, net: &str) -> bool {
     let Ok(addr) = addr.parse::<IpAddr>() else {
         return false;
     };
-    let ip = match ip {
+    let unmap = |ip: IpAddr| match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
     };
+    let ip = unmap(ip);
+    // A configured `::ffff:a.b.c.d/n` is the IPv4 network `a.b.c.d/(n-96)`.
+    let (addr, bits) = match (addr, unmap(addr), bits.parse::<u32>()) {
+        (IpAddr::V6(_), v4 @ IpAddr::V4(_), Ok(n)) if n >= 96 => (v4, (n - 96).to_string()),
+        (IpAddr::V6(_), v4 @ IpAddr::V4(_), _) => (v4, bits.to_string()),
+        (a, _, _) => (a, bits.to_string()),
+    };
+    let bits = bits.as_str();
     let (a, b, width) = match (ip, addr) {
         (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() as u128, b.to_bits() as u128, 32),
         (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits(), b.to_bits(), 128),
@@ -500,21 +508,30 @@ fn client_ip_with(peer: IpAddr, headers: &HeaderMap, trusted: &[String]) -> IpAd
     if !is_trusted(peer) {
         return peer;
     }
-    let forwarded: Vec<IpAddr> = headers
+    let hops: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse().ok())
         .collect();
     let mut client = peer;
-    for ip in forwarded.into_iter().rev() {
+    for hop in hops.into_iter().rev() {
+        // An unreadable hop ends the walk: never skip past it to an earlier, client-set entry.
+        let Some(ip) = parse_hop(hop) else { break };
         client = ip;
         if !is_trusted(ip) {
             break;
         }
     }
     client
+}
+
+/// One `X-Forwarded-For` entry: `1.2.3.4`, `1.2.3.4:5678`, `::1` or `[::1]:80`.
+fn parse_hop(hop: &str) -> Option<IpAddr> {
+    let hop = hop.trim();
+    hop.parse()
+        .ok()
+        .or_else(|| hop.parse::<std::net::SocketAddr>().ok().map(|s| s.ip()))
 }
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -658,5 +675,19 @@ mod tests {
         assert!(!in_net(ip("11.0.0.1"), "10.0.0.0/8"));
         assert!(in_net(ip("11.0.0.1"), "*"));
         assert!(in_net(ip("11.0.0.1"), "0.0.0.0/0"));
+        // A mapped address matches its own configured mapped entry.
+        assert!(in_net(ip("::ffff:10.9.9.9"), "::ffff:10.0.0.0/104"));
+        assert!(in_net(ip("10.9.9.9"), "::ffff:10.9.9.9"));
+        // Ports are stripped; an unreadable hop stops the walk at the proxy.
+        h.insert(
+            "x-forwarded-for",
+            "6.6.6.6, 1.2.3.4:5555, 10.0.0.2".parse().unwrap(),
+        );
+        assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &trusted), ip("1.2.3.4"));
+        h.insert(
+            "x-forwarded-for",
+            "6.6.6.6, garbage, 10.0.0.2".parse().unwrap(),
+        );
+        assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &trusted), ip("10.0.0.2"));
     }
 }

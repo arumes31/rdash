@@ -78,9 +78,16 @@ pub fn router(state: AppState) -> Router {
 
 /// The cookie encryption key in `<config>/rdash.key`, generated on first start.
 fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
-    if let Ok(bytes) = std::fs::read(path) {
-        return Key::try_from(bytes.as_slice())
-            .context("rdash.key is invalid; delete it to regenerate");
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            return Key::try_from(bytes.as_slice())
+                .context("rdash.key is invalid; delete it to regenerate");
+        }
+        // Only a missing key is generated: any other read error must not replace it.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("reading {}", path.display()));
+        }
+        Err(_) => {}
     }
     let key = Key::generate();
     if let Some(dir) = path.parent() {

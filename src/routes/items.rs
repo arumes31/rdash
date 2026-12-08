@@ -184,6 +184,10 @@ pub(crate) fn fill(input: &Input, mut it: ItemInput) -> ItemInput {
     }
     set("colour", &mut it.colour);
     set("icon", &mut it.icon);
+    // A display URL (`/storage/icons/x.png`) sent back as the icon is stored as its key.
+    if let Some(key) = it.icon.as_deref().and_then(|i| i.strip_prefix("/storage/")) {
+        it.icon = Some(key.to_string());
+    }
     set("description", &mut it.description);
     set("class", &mut it.class);
     set("appid", &mut it.appid);
