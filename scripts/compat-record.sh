@@ -53,12 +53,7 @@ for f in open locked; do
     --normalize timestamps \
     --normalize 'cookie=(XSRF-TOKEN|heimdall_session)=[^;]+' \
     -- sh /repo/compat/servers/run.sh "rdash-compat-heimdall-$f" '{port}'
-  # Laravel's cookies (XSRF-TOKEN, heimdall_session) are session mechanics, not the bar:
-  # rdash keeps its own session cookie (ADR-005). Set-Cookie becomes allowed-but-not-compared.
-  tool --entrypoint sh "$TOOL" -c '
-    for t in "$1"/rust/app-cases/http/*.toml; do
-      grep -q "^optional_headers = \[\]$" "$t" || { echo "unexpected optional_headers in $t" >&2; exit 1; }
-      sed -i -e "/^set-cookie = /d" -e "s/^optional_headers = \[\]$/optional_headers = [\"set-cookie\"]/" "$t"
-    done' sh "$f"
+  # The deliberate exceptions (session cookies, HSTS, CORS, host in absolute URLs).
+  tool --entrypoint sh "$TOOL" exceptions.sh "$f"
   tool "$TOOL" app replay "$f"
 done

@@ -31,10 +31,10 @@ async fn serve() -> anyhow::Result<()> {
         )
         .init();
     let listen = rdash::config::listen_addr();
-    let app = rdash::build_app(rdash::config::config_dir()).await?;
-    tokio::spawn(rdash::enhanced::applist::sync_on_boot(
-        rdash::config::config_dir(),
-    ));
+    let state = rdash::build_state(rdash::config::config_dir()).await?;
+    let boot = state.clone();
+    tokio::spawn(async move { rdash::enhanced::applist::refresh(&boot).await });
+    let app = rdash::router(state);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
     axum::serve(

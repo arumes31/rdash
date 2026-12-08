@@ -23,8 +23,13 @@ use crate::view::{self, AppError, Page};
 const COOKIE: &str = "rdash_session";
 /// POST routes Heimdall excludes from CSRF checks (bootstrap/app.php).
 const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
-/// Upper bound for buffering form bodies to read `_method`/`_token`.
-const FORM_LIMIT: usize = 32 * 1024 * 1024;
+/// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
+/// legitimate body (an upload).
+const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
+/// Form bodies buffered at the same time (before auth); others wait for a slot.
+static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+/// Time allowed to send a form body.
+const FORM_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Flash {
@@ -131,7 +136,8 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
     }
 }
 
-fn random_token() -> String {
+/// 40 random alphanumeric characters (Laravel's `Str::random(40)`: tokens, file names).
+pub(crate) fn random_token() -> String {
     (0..40)
         .map(|_| {
             let c = rand::random_range(0..62u8);
@@ -154,42 +160,6 @@ pub fn expects_json(headers: &HeaderMap) -> bool {
     h("x-requested-with").eq_ignore_ascii_case("XMLHttpRequest")
         || h("accept").contains("/json")
         || h("accept").contains("+json")
-}
-
-/// Reads `_method` and `_token` from a urlencoded or multipart body.
-async fn form_fields(headers: &HeaderMap, body: &[u8]) -> (Option<String>, Option<String>) {
-    let ct = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let (mut method, mut token) = (None, None);
-    if ct.starts_with("application/x-www-form-urlencoded") {
-        for (k, v) in form_urlencoded_pairs(body) {
-            match k.as_str() {
-                "_method" => method = Some(v),
-                "_token" => token = Some(v),
-                _ => {}
-            }
-        }
-    } else if let Ok(boundary) = multer::parse_boundary(ct) {
-        let mut mp = multer::Multipart::with_reader(body, boundary);
-        while let Ok(Some(field)) = mp.next_field().await {
-            let name = field.name().unwrap_or("").to_string();
-            if name == "_method" || name == "_token" {
-                let v = field.text().await.ok();
-                if name == "_method" {
-                    method = v;
-                } else {
-                    token = v;
-                }
-            }
-        }
-    }
-    (method, token)
-}
-
-fn form_urlencoded_pairs(body: &[u8]) -> Vec<(String, String)> {
-    serde_urlencoded::from_bytes::<Vec<(String, String)>>(body).unwrap_or_default()
 }
 
 fn is_form(headers: &HeaderMap) -> bool {
@@ -221,22 +191,36 @@ pub async fn session_middleware(
     data.old_flash = std::mem::take(&mut data.flash);
 
     let (mut parts, body) = req.into_parts();
+    let secure = parts.uri.scheme_str() == Some("https")
+        || parts
+            .headers
+            .get("x-forwarded-proto")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
     let mut form_token = None;
+    // Held until the response: caps the memory buffered form bodies can pin at once.
+    let mut _slot = None;
     let body = if parts.method == Method::POST && is_form(&parts.headers) {
-        let bytes = match axum::body::to_bytes(body, FORM_LIMIT).await {
-            Ok(b) => b,
-            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        _slot = Some(
+            FORM_SLOTS
+                .acquire()
+                .await
+                .expect("semaphore is never closed"),
+        );
+        // A client trickling its body must not hold a slot for ever.
+        let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, FORM_LIMIT));
+        let bytes = match read.await {
+            Ok(Ok(b)) => b,
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
         };
-        let (method, token) = form_fields(&parts.headers, &bytes).await;
-        if let Some(m) = method.map(|m| m.to_ascii_uppercase()) {
-            match m.as_str() {
-                "PUT" => parts.method = Method::PUT,
-                "PATCH" => parts.method = Method::PATCH,
-                "DELETE" => parts.method = Method::DELETE,
-                _ => {}
-            }
+        let input = crate::uploads::read_input(&parts.headers, &bytes).await;
+        match input.get("_method").map(str::to_ascii_uppercase).as_deref() {
+            Some("PUT") => parts.method = Method::PUT,
+            Some("PATCH") => parts.method = Method::PATCH,
+            Some("DELETE") => parts.method = Method::DELETE,
+            _ => {}
         }
-        form_token = token;
+        form_token = input.get("_token").map(str::to_string);
         Body::from(bytes)
     } else {
         body
@@ -277,6 +261,7 @@ pub async fn session_middleware(
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
+        .secure(secure)
         // Laravel's remember-me lifetime; the session is the login.
         .max_age(time::Duration::days(5 * 365))
         .build();
@@ -450,7 +435,8 @@ async fn login(
     // shortcut: keyed on the peer address; behind a proxy every visitor shares it.
     let ip = connect.map(|c| c.0.0.ip().to_string()).unwrap_or_default();
     let key = format!("{}|{ip}", user.username.to_lowercase());
-    if state.limiter.too_many(&key, MAX_ATTEMPTS, DECAY) {
+    // Counted before verifying, so parallel guesses cannot all pass the check.
+    if !state.limiter.hit(&key, MAX_ATTEMPTS, DECAY) {
         session.flash_errors(vec![format!(
             "Too many login attempts. Please try again in {} seconds.",
             DECAY.as_secs()
@@ -473,7 +459,6 @@ async fn login(
             Ok(view::redirect(&session.take_intended()).into_response())
         }
         None => {
-            state.limiter.hit(&key, MAX_ATTEMPTS, DECAY);
             session.flash_errors(vec!["These credentials do not match our records.".into()]);
             Ok(back)
         }

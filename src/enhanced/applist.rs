@@ -1,18 +1,30 @@
 //! The public app list (ADR-007, Heimdall's `ProcessApps` / `Application::single`).
 //!
-//! rdash keeps the list in `applications` (Heimdall caches it in
-//! `storage/app/supportedapps.json`). Network failures are logged and ignored.
+//! Like Heimdall, rdash ships the list (`assets/supportedapps.json`, Heimdall's bundled
+//! `storage/app/supportedapps.json`) and reads apps from it, so the item form and
+//! `/single/{appid}` work offline. A refresh from `appslist.heimdall.site` replaces the
+//! in-memory list and upserts it into `applications`; the table otherwise only holds the
+//! apps Heimdall saved (and private apps). Network failures are logged and ignored.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use serde_json::Value;
 
 use crate::db::applications::{self, Application};
+use crate::state::AppState;
+use crate::uploads::{MAX_IMAGE, read_capped};
 
 /// `config('app.appsource')`.
 pub const APPSOURCE: &str = "https://appslist.heimdall.site/";
+const BUNDLED: &[u8] = include_bytes!("../../assets/supportedapps.json");
+/// Largest list.json accepted (the bundled one is ~320 KB).
+const MAX_LIST: usize = 10 * 1024 * 1024;
+/// Request-triggered refreshes run at most this often.
+const MIN_REFRESH: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
 pub struct AppList {
@@ -32,6 +44,9 @@ pub struct ListApp {
     #[serde(default = "dark")]
     pub tile_background: String,
     pub icon: Option<String>,
+    /// Generic enhanced-app definition some list entries carry; echoed as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
     pub sha: Option<String>,
     /// Set by `Application::single()`, not part of list.json.
     #[serde(default)]
@@ -46,12 +61,45 @@ pub fn parse(json: &[u8]) -> serde_json::Result<AppList> {
     serde_json::from_slice(json)
 }
 
+/// The list in memory (bundled until a refresh replaces it) and the refresh guard.
+pub struct Apps {
+    list: RwLock<Arc<Vec<ListApp>>>,
+    last_refresh: tokio::sync::Mutex<Option<Instant>>,
+}
+
+impl Default for Apps {
+    fn default() -> Self {
+        let apps = parse(BUNDLED).expect("bundled supportedapps.json").apps;
+        Apps {
+            list: RwLock::new(Arc::new(sorted(apps))),
+            last_refresh: Default::default(),
+        }
+    }
+}
+
+impl Apps {
+    pub fn list(&self) -> Arc<Vec<ListApp>> {
+        self.list.read().unwrap().clone()
+    }
+
+    fn replace(&self, apps: Vec<ListApp>) {
+        *self.list.write().unwrap() = Arc::new(sorted(apps));
+    }
+}
+
+/// `Application::apps()` order.
+/// shortcut: case-insensitive, not PHP's natural sort; only "App 2" vs "App 10" differ.
+fn sorted(mut apps: Vec<ListApp>) -> Vec<ListApp> {
+    apps.sort_by_cached_key(|a| a.name.to_lowercase());
+    apps
+}
+
 /// helper.php `className()`.
 pub fn class_name(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-/// `Application::class()`: `App\SupportedApps\<Name>\<Name>`.
+/// `Application::class()` / `classFromName()`: `App\SupportedApps\<Name>\<Name>`.
 pub fn class_of(name: &str) -> String {
     let n = class_name(name);
     format!("App\\SupportedApps\\{n}\\{n}")
@@ -67,6 +115,27 @@ fn safe_icon(icon: &str) -> Option<&str> {
     ok.then_some(icon)
 }
 
+/// GET `url` with a size cap; None (logged) on any failure.
+async fn fetch(http: &reqwest::Client, url: &str, max: usize) -> Option<Vec<u8>> {
+    let res = http
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    let body = match res {
+        Ok(r) => read_capped(r, max).await,
+        Err(e) => {
+            tracing::warn!("fetching {url}: {e}");
+            return None;
+        }
+    };
+    if body.is_none() {
+        tracing::warn!("fetching {url}: failed or larger than {max} bytes");
+    }
+    body
+}
+
 /// Downloads `<source>icons/<icon>` to `<www>/icons/<icon>` unless it is already there.
 pub async fn download_icon(http: &reqwest::Client, www: &Path, source: &str, icon: &str) {
     let Some(icon) = safe_icon(icon.trim_start_matches("icons/")) else {
@@ -76,57 +145,69 @@ pub async fn download_icon(http: &reqwest::Client, www: &Path, source: &str, ico
     if dest.exists() {
         return;
     }
-    let res = http
-        .get(format!("{source}icons/{icon}"))
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status);
-    let bytes = match res {
-        Ok(r) => r.bytes().await,
-        Err(e) => Err(e),
+    let Some(b) = fetch(http, &format!("{source}icons/{icon}"), MAX_IMAGE).await else {
+        return;
     };
-    match bytes {
-        Ok(b) => {
-            let _ = tokio::fs::create_dir_all(dest.parent().unwrap()).await;
-            if let Err(e) = tokio::fs::write(&dest, &b).await {
-                tracing::warn!("saving icon {icon}: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("downloading icon {icon}: {e}"),
+    let _ = tokio::fs::create_dir_all(dest.parent().unwrap()).await;
+    if let Err(e) = tokio::fs::write(&dest, &b).await {
+        tracing::warn!("saving icon {icon}: {e}");
     }
 }
 
-/// `ProcessApps`: refresh `applications` from `<source>list.json` and fetch the icons of
-/// apps that items use. Returns the number of apps in the list.
-pub async fn sync(
-    db: &SqlitePool,
-    http: &reqwest::Client,
-    www: &Path,
-    source: &str,
-) -> anyhow::Result<usize> {
-    let body = http
-        .get(format!("{source}list.json"))
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
+/// `ProcessApps`: replace the list from `<source>list.json`, upsert it into
+/// `applications` and fetch the icons of apps that items use. Returns the app count.
+pub async fn sync(state: &AppState, source: &str) -> anyhow::Result<usize> {
+    let url = format!("{source}list.json");
+    let body = fetch(&state.http, &url, MAX_LIST)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("could not fetch {url}"))?;
     let list = parse(&body)?;
+    // One transaction: hundreds of separate commits (an fsync each with Heimdall's rollback
+    // journal) would keep the database locked for readers for seconds.
+    let mut tx = state.db.begin().await?;
     for app in &list.apps {
-        applications::upsert(db, &to_row(app)).await?;
+        applications::upsert(&mut *tx, &to_row(app)).await?;
     }
+    tx.commit().await?;
     let used: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT appid FROM items WHERE appid IS NOT NULL")
-            .fetch_all(db)
+            .fetch_all(&state.db)
             .await?;
+    let www = state.config.www_dir();
     for app in list.apps.iter().filter(|a| used.contains(&a.appid)) {
         if let Some(icon) = &app.icon {
-            download_icon(http, www, source, icon).await;
+            download_icon(&state.http, &www, source, icon).await;
         }
     }
-    Ok(list.apps.len())
+    let n = list.apps.len();
+    state.apps.replace(list.apps);
+    Ok(n)
+}
+
+/// [`sync`] from `appslist.heimdall.site`, one at a time and at most every 5 minutes;
+/// only logs failures. Runs on boot (always, so an existing database gets new apps too)
+/// and on `check_app_list`.
+pub async fn refresh(state: &AppState) {
+    // Held during the sync: a concurrent refresh finds it locked and returns.
+    let Ok(mut last) = state.apps.last_refresh.try_lock() else {
+        return;
+    };
+    if !due(&mut last) {
+        return;
+    }
+    match sync(state, APPSOURCE).await {
+        Ok(n) => tracing::info!("app list updated: {n} apps"),
+        Err(e) => tracing::warn!("app list update failed: {e:#}"),
+    }
+}
+
+/// True (and records the attempt) when the last refresh is [`MIN_REFRESH`] ago or never ran.
+fn due(last: &mut Option<Instant>) -> bool {
+    if last.is_some_and(|t| t.elapsed() < MIN_REFRESH) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    true
 }
 
 /// `SupportedApps::saveApp()`: the `applications` row for a list entry.
@@ -148,52 +229,55 @@ fn to_row(app: &ListApp) -> Application {
     }
 }
 
-/// [`sync`] that only logs failures.
-pub async fn sync_logged(db: &SqlitePool, http: &reqwest::Client, www: &Path, source: &str) {
-    match sync(db, http, www, source).await {
-        Ok(n) => tracing::info!("app list updated: {n} apps"),
-        Err(e) => tracing::warn!("app list update failed: {e:#}"),
-    }
-}
-
-/// Heimdall dispatches `ProcessApps` on boot when `applications` is empty; call once at startup.
-pub async fn sync_on_boot(config_dir: PathBuf) {
-    let config = crate::config::Config::new(config_dir);
-    let Ok(db) = crate::db::open(&config.db_path()).await else {
-        return;
+/// An `applications` row as list.json spells it: list apps keep their bare icon file
+/// name; private apps (no sha) keep `icons/...`.
+fn from_row(a: Application) -> ListApp {
+    let icon = match (&a.sha, a.icon) {
+        (Some(_), Some(i)) => Some(i.trim_start_matches("icons/").to_string()),
+        (_, i) => i,
     };
-    if applications::count(&db).await.unwrap_or(1) > 0 {
-        return;
-    }
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
-        .build();
-    if let Ok(http) = http {
-        sync_logged(&db, &http, &config.www_dir(), APPSOURCE).await;
+    ListApp {
+        enhanced: super::find(&a.appid).is_some(),
+        class: Some(class_of(&a.name)),
+        appid: a.appid,
+        name: a.name,
+        website: a.website,
+        license: a.license,
+        description: a.description,
+        tile_background: a.tile_background,
+        icon,
+        config: None,
+        sha: a.sha,
     }
 }
 
-/// `Application::single($appid)` from the cached list, as list.json spells it:
-/// list apps keep their bare icon file name; private apps (no sha) keep `icons/...`.
-pub async fn single(db: &SqlitePool, appid: &str) -> sqlx::Result<Option<ListApp>> {
-    Ok(applications::find_by_appid(db, appid).await?.map(|a| {
-        let icon = match (&a.sha, a.icon) {
-            (Some(_), Some(i)) => Some(i.trim_start_matches("icons/").to_string()),
-            (_, i) => i,
-        };
-        ListApp {
-            enhanced: super::find(&a.appid).is_some(),
-            class: Some(class_of(&a.name)),
-            appid: a.appid,
-            name: a.name,
-            website: a.website,
-            license: a.license,
-            description: a.description,
-            tile_background: a.tile_background,
-            icon,
-            sha: a.sha,
+/// `Application::single($appid)`: the list entry, else a private app from the
+/// database, with its class.
+pub async fn single(state: &AppState, appid: &str) -> sqlx::Result<Option<ListApp>> {
+    if let Some(app) = state.apps.list().iter().find(|a| a.appid == appid) {
+        return Ok(Some(ListApp {
+            class: Some(class_of(&app.name)),
+            ..app.clone()
+        }));
+    }
+    Ok(applications::find_by_appid(&state.db, appid)
+        .await?
+        .map(from_row))
+}
+
+/// `Application::applist()`: the list by name, then private apps from the database.
+pub async fn all(state: &AppState) -> sqlx::Result<Vec<ListApp>> {
+    let mut apps: Vec<ListApp> = state.apps.list().as_ref().clone();
+    let known: HashSet<String> = apps.iter().map(|a| a.appid.clone()).collect();
+    for row in applications::all(&state.db).await? {
+        if !known.contains(&row.appid) {
+            apps.push(from_row(row));
         }
-    }))
+    }
+    for a in &mut apps {
+        a.class = Some(class_of(&a.name));
+    }
+    Ok(apps)
 }
 
 #[cfg(test)]
@@ -217,6 +301,27 @@ mod tests {
         );
         let ackee = list.apps.iter().find(|a| a.name == "Ackee").unwrap();
         assert!(!to_row(ackee).enhanced);
+    }
+
+    #[test]
+    fn bundled_list_parses_sorted() {
+        let list = Apps::default().list();
+        assert!(list.len() > 600);
+        assert!(
+            list.windows(2)
+                .all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase())
+        );
+        let bazarr = list.iter().find(|a| a.name == "Bazarr").unwrap();
+        assert!(bazarr.config.is_some());
+    }
+
+    #[test]
+    fn refreshes_are_spaced_out() {
+        let mut last = None;
+        assert!(due(&mut last));
+        assert!(!due(&mut last));
+        last = Instant::now().checked_sub(MIN_REFRESH);
+        assert!(due(&mut last));
     }
 
     #[test]

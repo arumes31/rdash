@@ -6,19 +6,19 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 use super::items::{
-    ListRow, delete_item, fill, flash, input_of, invalid, read_input, restore_item, row, str_slug,
-    validate_file, validate_title,
+    ListRow, delete_item, fill, find_editable, flash, input_of, invalid, restore_item, row,
+    str_slug, validate_file, validate_title,
 };
 use crate::auth::{AllowPublic, RequireUser, Session};
 use crate::db::items::{self, ItemInput};
 use crate::state::AppState;
-use crate::uploads;
+use crate::uploads::{self, read_input};
 use crate::view::{
     self, AddItem, AppError, DashTemplate, Page, SortableTemplate, TagEntry, TileBuilder,
 };
@@ -35,6 +35,7 @@ pub fn routes() -> Router<AppState> {
         .route("/tag/{slug}", get(show))
         .route("/tag/add/{tag}/{item}", get(add))
         .route("/tag/restore/{id}", get(restore))
+        .layer(DefaultBodyLimit::max(uploads::MAX_BODY))
 }
 
 #[derive(Template)]
@@ -181,7 +182,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(tag) = items::find(&state.db, user.id, id).await? else {
+    let Some(tag) = find_editable(&state, user.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     match tag_input(&state, &headers, &body, input_of(&tag)).await? {

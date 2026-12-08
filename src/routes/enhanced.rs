@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::{RequireUser, Session};
 use crate::db::items::Item;
-use crate::db::{applications, items, settings};
+use crate::db::{items, settings};
 use crate::enhanced::{self, Upstream, applist};
 use crate::state::AppState;
 use crate::view::{self, AppError, php_string};
@@ -134,20 +134,6 @@ fn appload_input(headers: &HeaderMap, body: &[u8]) -> (Option<String>, Option<St
     (field("app"), field("item_id"))
 }
 
-/// Runs the app list sync when `applications` is still empty (first start offline).
-async fn ensure_list(state: &AppState) -> sqlx::Result<()> {
-    if applications::count(&state.db).await? == 0 {
-        applist::sync_logged(
-            &state.db,
-            &state.http,
-            &state.config.www_dir(),
-            applist::APPSOURCE,
-        )
-        .await;
-    }
-    Ok(())
-}
-
 /// The first item of the user with this appid (`Item::where('appid', ...)->first()`).
 async fn first_item_with_appid(
     state: &AppState,
@@ -175,8 +161,7 @@ async fn appload(
     let Some(appid) = appid.filter(|a| a != "null") else {
         return Ok(Html("").into_response());
     };
-    ensure_list(&state).await?;
-    let Some(app) = applist::single(&state.db, &appid).await? else {
+    let Some(app) = applist::single(&state, &appid).await? else {
         return Ok((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "Application not found."})),
@@ -201,7 +186,8 @@ async fn appload(
             None => first_item_with_appid(&state, user.id, &app.appid).await?,
         };
         out.insert("custom".into(), json!(format!("{}.config", native.name())));
-        out.insert("appvalue".into(), json!(item.and_then(|i| appvalue(&i))));
+        let appvalue = item.and_then(|i| i.description.as_deref().map(enhanced::strip_password));
+        out.insert("appvalue".into(), json!(appvalue));
     }
     let colour = if app.tile_background == "light" {
         "#fafbfc"
@@ -222,19 +208,6 @@ async fn appload(
     Ok(Json(out).into_response())
 }
 
-/// The stored config JSON for the form, minus the password. Heimdall sends it whole;
-/// the form leaves an empty password alone, so the stored one is kept on save.
-fn appvalue(item: &Item) -> Option<String> {
-    let desc = item.description.as_deref()?;
-    match serde_json::from_str::<Value>(desc) {
-        Ok(Value::Object(mut m)) => {
-            m.remove("password");
-            Some(Value::Object(m).to_string())
-        }
-        _ => Some(desc.to_string()),
-    }
-}
-
 /// `checkAppList`: refresh the list in the background, back to the item list.
 async fn check_app_list(
     State(state): State<AppState>,
@@ -242,21 +215,19 @@ async fn check_app_list(
     RequireUser(_): RequireUser,
 ) -> Result<Response, AppError> {
     let lang = view::language(&state, &session).await?;
-    tokio::spawn(async move {
-        let www = state.config.www_dir();
-        applist::sync_logged(&state.db, &state.http, &www, applist::APPSOURCE).await;
-    });
+    tokio::spawn(async move { applist::refresh(&state).await });
     session.flash_success(crate::i18n::get().t(&lang, "app.alert.success.updating"));
     Ok(view::redirect("/items"))
 }
 
-/// `single/{appid}`: the list entry with its class, or `null` (no login, like Heimdall).
+/// `single/{appid}`: the list entry with its class, or `null` (no login, like Heimdall,
+/// which returns the object from a route closure: PHP JSON sent as text/html).
 async fn single(
     State(state): State<AppState>,
     Path(appid): Path<String>,
 ) -> Result<Response, AppError> {
-    ensure_list(&state).await?;
-    Ok(Json(applist::single(&state.db, &appid).await?).into_response())
+    let app = applist::single(&state, &appid).await?;
+    Ok(Html(crate::routes::items::php_json(&app)).into_response())
 }
 
 /// `view/{name_view}`: only `<App>.config`, the empty config form app.js loads.

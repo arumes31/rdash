@@ -4,10 +4,9 @@ path = "/search?provider=ddg"
 
 [response]
 status = 302
-optional_headers = ["set-cookie"]
+optional_headers = ["set-cookie", "strict-transport-security"]
 
 [response.headers]
 cache-control = "no-cache, private"
 content-type = "text/html; charset=utf-8"
 location = "https://duckduckgo.com/"
-strict-transport-security = "max-age=63072000"

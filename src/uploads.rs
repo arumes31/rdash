@@ -1,18 +1,185 @@
-//! Uploaded images (ADR-008) and the SSRF-guarded fetch Heimdall's SafeUrlFetcher does.
+//! Request forms, uploaded images (ADR-008) and the SSRF-guarded fetch Heimdall's
+//! SafeUrlFetcher does.
 //!
 //! Images are accepted by content, never by client file name or MIME type, stored
 //! under `<config>/www/<dir>/<40 random chars>.<ext>` and recorded as `<dir>/<name>`
 //! exactly like Laravel's `$file->store('<dir>', 'public')`.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::http::{HeaderMap, header};
 use reqwest::{StatusCode, Url};
+use serde_json::{Map, Value};
 
 use crate::config::Config;
 
 /// Largest image accepted (upload or icon download).
 pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
+/// Request body limit for routes that take uploads (image plus form fields).
+pub const MAX_BODY: usize = MAX_IMAGE + 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Request input: Laravel's `$request->all()` for urlencoded, multipart and JSON
+// bodies, after TrimStrings and ConvertEmptyStringsToNull.
+// ---------------------------------------------------------------------------
+
+pub enum Upload {
+    Data(Bytes),
+    TooBig,
+}
+
+#[derive(Default)]
+pub struct Input {
+    pub map: Map<String, Value>,
+    /// Uploaded files by field name (only those with content, Laravel's `hasFile`).
+    pub files: HashMap<String, Upload>,
+}
+
+impl Input {
+    /// `$request->input($key)` as a string (null, arrays and false give None).
+    pub fn s(&self, key: &str) -> Option<String> {
+        match self.map.get(key)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(true) => Some("1".into()),
+            _ => None,
+        }
+    }
+
+    /// A string field as normalized (trimmed, empty is None).
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.map.get(key)?.as_str()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub fn file(&self, name: &str) -> Option<&Upload> {
+        self.files.get(name)
+    }
+}
+
+/// Top-level fields Laravel's TrimStrings leaves alone.
+const UNTRIMMED: &[&str] = &["password", "password_confirmation", "current_password"];
+
+pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut input = Input::default();
+    if ct.starts_with("application/json") {
+        if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
+            input.map = m;
+        }
+    } else if let Ok(boundary) = multer::parse_boundary(ct) {
+        let mut mp = multer::Multipart::with_reader(body, boundary);
+        while let Ok(Some(field)) = mp.next_field().await {
+            let name = field.name().unwrap_or("").to_string();
+            if field.file_name().is_some() {
+                let Ok(data) = field.bytes().await else {
+                    continue;
+                };
+                // An empty file input is "no file" (hasFile() is false).
+                if !data.is_empty() {
+                    let upload = if data.len() > MAX_IMAGE {
+                        Upload::TooBig
+                    } else {
+                        Upload::Data(data)
+                    };
+                    input.files.insert(name, upload);
+                }
+            } else if let Ok(text) = field.text().await {
+                insert_php(&mut input.map, &name, Value::String(text));
+            }
+        }
+    } else {
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body).unwrap_or_default();
+        for (k, v) in pairs {
+            insert_php(&mut input.map, &k, Value::String(v));
+        }
+    }
+    for (k, v) in input.map.iter_mut() {
+        match v {
+            Value::String(s) if UNTRIMMED.contains(&k.as_str()) => {
+                if s.is_empty() {
+                    *v = Value::Null;
+                }
+            }
+            _ => normalize(v),
+        }
+    }
+    input
+}
+
+/// PHP's `a[b][]=v` form key parsing into nested arrays/objects (last value wins).
+fn insert_php(map: &mut Map<String, Value>, key: &str, val: Value) {
+    let (base, mut rest) = match key.find('[') {
+        Some(i) if i > 0 && key.ends_with(']') => (&key[..i], &key[i..]),
+        _ => (key, ""),
+    };
+    let mut path = Vec::new();
+    while let Some(s) = rest.strip_prefix('[') {
+        let Some(end) = s.find(']') else { break };
+        path.push(&s[..end]);
+        rest = &s[end + 1..];
+    }
+    set_path(
+        map.entry(base.to_string()).or_insert(Value::Null),
+        &path,
+        val,
+    );
+}
+
+fn set_path(slot: &mut Value, path: &[&str], val: Value) {
+    let Some((first, rest)) = path.split_first() else {
+        *slot = val;
+        return;
+    };
+    if first.is_empty() {
+        if !slot.is_array() {
+            *slot = Value::Array(Vec::new());
+        }
+        if let Value::Array(a) = slot {
+            a.push(Value::Null);
+            if let Some(last) = a.last_mut() {
+                set_path(last, rest, val);
+            }
+        }
+    } else {
+        if !slot.is_object() {
+            *slot = Value::Object(Map::new());
+        }
+        if let Value::Object(o) = slot {
+            set_path(o.entry(first.to_string()).or_insert(Value::Null), rest, val);
+        }
+    }
+}
+
+/// TrimStrings + ConvertEmptyStringsToNull, recursively.
+fn normalize(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            *v = if t.is_empty() {
+                Value::Null
+            } else {
+                Value::String(t.to_string())
+            };
+        }
+        Value::Array(a) => a.iter_mut().for_each(normalize),
+        Value::Object(o) => o.values_mut().for_each(normalize),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Images and outbound fetches
+// ---------------------------------------------------------------------------
 
 /// The extension (Laravel's `guessExtension()`) of an accepted image, by content.
 pub fn sniff_image(data: &[u8], allow_svg: bool) -> Option<&'static str> {
@@ -62,34 +229,23 @@ fn is_svg(data: &[u8]) -> bool {
     starts_ok && has_svg && !active
 }
 
-/// ` on<letters>=` attribute anywhere in the markup.
+/// An `on<letters>=` attribute after whitespace, `/` or a quote (`<svg/onload=...>`).
 fn has_event_handler(lower: &str) -> bool {
     let b = lower.as_bytes();
     (1..b.len().saturating_sub(2)).any(|i| {
-        b[i - 1].is_ascii_whitespace() && b[i] == b'o' && b[i + 1] == b'n' && {
-            let rest = &b[i + 2..];
-            let n = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
-            n > 0
-                && rest[n..]
-                    .iter()
-                    .find(|c| !c.is_ascii_whitespace())
-                    .is_some_and(|c| *c == b'=')
-        }
+        (b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'/' | b'"' | b'\''))
+            && b[i] == b'o'
+            && b[i + 1] == b'n'
+            && {
+                let rest = &b[i + 2..];
+                let n = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+                n > 0
+                    && rest[n..]
+                        .iter()
+                        .find(|c| !c.is_ascii_whitespace())
+                        .is_some_and(|c| *c == b'=')
+            }
     })
-}
-
-/// 40 random alphanumeric characters (Laravel's `Str::random(40)` file names).
-pub(crate) fn random_name() -> String {
-    (0..40)
-        .map(|_| {
-            let c = rand::random_range(0..62u8);
-            (match c {
-                0..=9 => b'0' + c,
-                10..=35 => b'a' + c - 10,
-                _ => b'A' + c - 36,
-            }) as char
-        })
-        .collect()
 }
 
 /// Stores image bytes under `<www>/<dir>/` and returns the DB value `<dir>/<name>.<ext>`.
@@ -101,7 +257,7 @@ pub async fn store_image(
 ) -> std::io::Result<String> {
     let folder = config.www_dir().join(dir);
     tokio::fs::create_dir_all(&folder).await?;
-    let name = format!("{}.{ext}", random_name());
+    let name = format!("{}.{ext}", crate::auth::random_token());
     tokio::fs::write(folder.join(&name), data).await?;
     Ok(format!("{dir}/{name}"))
 }
@@ -203,7 +359,7 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         let Ok(client) = builder.build() else {
             return Ok(None);
         };
-        let mut res = match client.get(current.clone()).send().await {
+        let res = match client.get(current.clone()).send().await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(url = %current, "outbound request failed: {e}");
@@ -222,21 +378,64 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
             current = next;
             continue;
         }
-        let mut body = Vec::new();
-        while let Ok(Some(chunk)) = res.chunk().await {
-            if body.len() + chunk.len() > max_body {
-                return Ok(None);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        return Ok(Some(Fetched { status, body }));
+        return Ok(read_capped(res, max_body)
+            .await
+            .map(|body| Fetched { status, body }));
     }
     Err(Blocked("Too many redirects."))
+}
+
+/// The response body, or None when it fails or grows past `max` bytes.
+pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if body.len() + chunk.len() > max {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php_form_keys() {
+        let mut m = Map::new();
+        insert_php(&mut m, "config[enabled]", "0".into());
+        insert_php(&mut m, "config[apikey]", "k".into());
+        insert_php(&mut m, "config[enabled]", "1".into());
+        insert_php(&mut m, "tags[]", "0".into());
+        insert_php(&mut m, "tags[]", "3".into());
+        insert_php(&mut m, "title", "x".into());
+        assert_eq!(
+            Value::Object(m).to_string(),
+            r#"{"config":{"enabled":"1","apikey":"k"},"tags":["0","3"],"title":"x"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn input_trims_all_but_passwords() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded".parse().unwrap(),
+        );
+        let i = read_input(
+            &h,
+            b"username=+bob+&password=+pw+&email=&password_confirmation=",
+        )
+        .await;
+        assert_eq!(i.get("username"), Some("bob"));
+        assert_eq!(i.get("password"), Some(" pw "));
+        assert_eq!(i.get("email"), None);
+        assert_eq!(i.get("password_confirmation"), None);
+    }
 
     #[test]
     fn sniffs_images_by_content() {
@@ -255,6 +454,12 @@ mod tests {
             None
         );
         assert_eq!(sniff_image(b"<svg onload =\"x()\"></svg>", true), None);
+        assert_eq!(sniff_image(b"<svg/onload=x()></svg>", true), None);
+        assert_eq!(sniff_image(b"<svg x=\"\"onload=x()></svg>", true), None);
+        assert_eq!(
+            sniff_image(b"<svg><text>on=1</text></svg>", true),
+            Some("svg")
+        );
         assert_eq!(
             sniff_image(b"<svg><a href=\"javascript:x\"/></svg>", true),
             None

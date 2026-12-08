@@ -1,9 +1,14 @@
 //! Search providers (`searchproviders.yaml`) and the homepage search form (App\Search::form).
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
 use serde::Deserialize;
 
 use crate::db::settings::Settings;
 use crate::state::AppState;
+use crate::view::esc;
 
 const DEFAULT_PROVIDERS: &str = include_str!("../assets/searchproviders.yaml");
 
@@ -23,14 +28,29 @@ pub struct Provider {
 /// Standard providers in file order, keyed by their YAML key. Reads
 /// `<config>/www/searchproviders.yaml` when present, else Heimdall's default.
 /// shortcut: enhanced apps acting as search providers are not listed yet (wave 2).
-pub fn providers(state: &AppState) -> Vec<(String, Provider)> {
-    let text = std::fs::read_to_string(state.config.searchproviders_path())
-        .unwrap_or_else(|_| DEFAULT_PROVIDERS.to_string());
-    parse(&text).unwrap_or_else(|e| {
+/// Parsed once per file version: cached by path and modification time, so edits apply.
+pub fn providers(state: &AppState) -> Arc<Providers> {
+    type Cached = (PathBuf, Option<SystemTime>, Arc<Providers>);
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    let path = state.config.searchproviders_path();
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut cache = CACHE.lock().unwrap();
+    if let Some((p, t, list)) = cache.as_ref()
+        && *p == path
+        && *t == mtime
+    {
+        return list.clone();
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_PROVIDERS.to_string());
+    let list = Arc::new(parse(&text).unwrap_or_else(|e| {
         tracing::warn!("searchproviders.yaml: {e}; using the default list");
         parse(DEFAULT_PROVIDERS).unwrap_or_default()
-    })
+    }));
+    *cache = Some((path, mtime, list.clone()));
+    list
 }
+
+pub type Providers = Vec<(String, Provider)>;
 
 fn parse(text: &str) -> Result<Vec<(String, Provider)>, serde_yaml_ng::Error> {
     let map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text)?;
@@ -43,14 +63,6 @@ fn parse(text: &str) -> Result<Vec<(String, Provider)>, serde_yaml_ng::Error> {
             Ok((key, serde_yaml_ng::from_value(v)?))
         })
         .collect()
-}
-
-pub fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#039;")
 }
 
 /// The search form HTML, or "" when homepage search is off. `p` and `q` are the
@@ -87,7 +99,7 @@ pub fn form(
     out += "<div id=\"search-container\" class=\"input-container\">";
     if providers.len() > 1 {
         out += "<select name=\"provider\">";
-        for (key, prov) in &providers {
+        for (key, prov) in providers.iter() {
             let sel = if *key == selected {
                 " selected=\"selected\""
             } else {

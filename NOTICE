@@ -6,6 +6,9 @@ material from it:
 
   - the compiled frontend assets in assets/public/ (CSS, JavaScript, images, fonts, favicons)
   - the translations in assets/lang/ (converted from Heimdall's lang/*/app.php)
+  - the bundled application list assets/supportedapps.json (Heimdall's
+    storage/app/supportedapps.json, generated from https://appslist.heimdall.site)
+  - assets/searchproviders.yaml (Heimdall's default search providers)
   - page templates ported from Heimdall's Blade views
   - the application list format and the database schema it reads and writes
 

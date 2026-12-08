@@ -331,6 +331,71 @@ async fn login_with_laravel_bcrypt_hash() {
 }
 
 #[tokio::test]
+async fn login_attempts_are_limited_even_with_the_right_password() {
+    let mut app = App::new().await;
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    let token = app.csrf().await;
+    for _ in 0..5 {
+        app.post_form("/login", &format!("_token={token}&password=wrong"))
+            .await;
+    }
+    // The 6th attempt is refused before the password is checked.
+    let res = app
+        .post_form("/login", &format!("_token={token}&password=correct+horse"))
+        .await;
+    assert_eq!(res.location(), "/login");
+    assert!(
+        app.get("/login")
+            .await
+            .body
+            .contains("Too many login attempts")
+    );
+    assert_eq!(app.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn session_cookie_is_secure_behind_https() {
+    let mut app = App::new().await;
+    let res = app.get("/").await;
+    let plain = res.headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(!plain.contains("Secure"), "{plain}");
+    let mut app = App::new().await;
+    let res = app
+        .send(
+            Request::get("/")
+                .header("x-forwarded-proto", "https")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let secure = res.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(secure.contains("Secure"), "{secure}");
+}
+
+#[tokio::test]
+async fn dynamic_responses_are_not_cached_and_redirects_have_laravels_body() {
+    let mut app = App::new().await;
+    let res = app.get("/").await;
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-cache, private");
+    let res = app.get("/search?provider=ddg").await;
+    assert_eq!(res.location(), "https://duckduckgo.com/");
+    assert_eq!(
+        res.headers[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert!(res.body.contains(
+        "Redirecting to <a href=\"https://duckduckgo.com/\">https://duckduckgo.com/</a>."
+    ));
+}
+
+#[tokio::test]
 async fn rdash_hashes_verify_as_laravel_ones() {
     let h = rdash::db::users::hash_password("pw").unwrap();
     assert!(h.starts_with("$2y$10$"));

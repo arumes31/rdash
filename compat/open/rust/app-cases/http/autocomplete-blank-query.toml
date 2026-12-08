@@ -4,9 +4,8 @@ path = "/search/autocomplete?q=%20"
 
 [response]
 status = 200
-optional_headers = ["set-cookie"]
+optional_headers = ["set-cookie", "strict-transport-security"]
 
 [response.headers]
 cache-control = "no-cache, private"
 content-type = "application/json"
-strict-transport-security = "max-age=63072000"

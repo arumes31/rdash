@@ -7,7 +7,6 @@ pub mod i18n;
 pub mod routes;
 pub mod search;
 pub mod state;
-pub mod upload;
 pub mod uploads;
 pub mod view;
 
@@ -16,7 +15,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::Router;
+use axum::http::{HeaderValue, header};
 use axum_extra::extract::cookie::Key;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
@@ -32,10 +33,15 @@ pub fn init_tls() {
 
 /// Builds the whole app for a config directory (opens/creates the database).
 pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
+    Ok(router(build_state(config_dir).await?))
+}
+
+/// The shared state for a config directory (opens/creates the database).
+pub async fn build_state(config_dir: impl AsRef<Path>) -> anyhow::Result<AppState> {
     init_tls();
     let config = Config::new(config_dir);
     let db = db::open(&config.db_path()).await?;
-    let state = AppState {
+    Ok(AppState {
         db,
         cookie_key: load_or_create_key(&config.key_path())?,
         config: Arc::new(config),
@@ -45,7 +51,12 @@ pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
             .timeout(std::time::Duration::from_secs(15))
             .build()?,
         limiter: Default::default(),
-    };
+        apps: Default::default(),
+    })
+}
+
+/// The HTTP app over a state.
+pub fn router(state: AppState) -> Router {
     // The session middleware wraps a router that has only a fallback, so it runs
     // before routing and `_method` spoofing can change which route matches.
     let app = Router::new()
@@ -53,11 +64,16 @@ pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::session_middleware,
+        ))
+        // Laravel's default on every dynamic response.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, private"),
         ));
-    Ok(Router::new()
+    Router::new()
         .merge(assets::routes().with_state(state))
         .fallback_service(app)
-        .layer(TraceLayer::new_for_http()))
+        .layer(TraceLayer::new_for_http())
 }
 
 /// The cookie encryption key in `<config>/rdash.key`, generated on first start.

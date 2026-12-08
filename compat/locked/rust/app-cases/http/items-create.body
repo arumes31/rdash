@@ -2,11 +2,11 @@
 <html>
     <head>
         <meta charset="UTF-8" />
-        <meta http-equiv="refresh" content="0;url='http://127.0.0.1:[..]/login'" />
+        <meta http-equiv="refresh" content="0;url='[..]/login'" />
 
-        <title>Redirecting to http://127.0.0.1:[..]/login</title>
+        <title>Redirecting to [..]/login</title>
     </head>
     <body>
-        Redirecting to <a href="http://127.0.0.1:[..]/login">http://127.0.0.1:[..]/login</a>.
+        Redirecting to <a href="[..]/login">[..]/login</a>.
     </body>
 </html>

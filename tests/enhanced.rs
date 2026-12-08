@@ -21,19 +21,26 @@ struct App {
     dir: TempDir,
     router: Router,
     db: SqlitePool,
+    state: rdash::state::AppState,
 }
 
 impl App {
     async fn new() -> App {
         let dir = TempDir::new().unwrap();
-        let router = rdash::build_app(dir.path()).await.unwrap();
+        let state = rdash::build_state(dir.path()).await.unwrap();
+        let router = rdash::router(state.clone());
         let db = SqlitePool::connect(&format!(
             "sqlite://{}",
             dir.path().join("www/app.sqlite").display()
         ))
         .await
         .unwrap();
-        App { dir, router, db }
+        App {
+            dir,
+            router,
+            db,
+            state,
+        }
     }
 
     async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
@@ -161,7 +168,11 @@ async fn mock() -> String {
             "/list/list.json",
             get(|| async { include_str!("fixtures/applist-sample.json") }),
         )
-        .route("/list/icons/tautulli.png", get(|| async { "PNGDATA" }));
+        .route("/list/icons/tautulli.png", get(|| async { "PNGDATA" }))
+        .route(
+            "/big/list.json",
+            get(|| async { vec![b' '; 11 * 1024 * 1024] }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -391,15 +402,8 @@ async fn insert_app(db: &SqlitePool, appid: &str, name: &str, sha: Option<&str>,
 
 #[tokio::test]
 async fn appload_returns_what_the_item_form_reads() {
+    // Tautulli comes from the bundled list (applications stays empty for it), offline.
     let app = App::new().await;
-    insert_app(
-        &app.db,
-        TAUTULLI,
-        "Tautulli",
-        Some("abc"),
-        "icons/tautulli.png",
-    )
-    .await;
     insert_app(&app.db, "private1", "My App", None, "icons/mine.png").await;
     // Keep the test offline: the icon is already in place.
     std::fs::create_dir_all(app.dir.path().join("www/icons")).unwrap();
@@ -420,7 +424,7 @@ async fn appload_returns_what_the_item_form_reads() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["appid"], TAUTULLI);
     assert_eq!(v["name"], "Tautulli");
-    assert_eq!(v["description"], "An app");
+    assert!(v["description"].as_str().unwrap().contains("Plex"));
     assert_eq!(v["enhanced"], true);
     assert_eq!(v["class"], "App\\SupportedApps\\Tautulli\\Tautulli");
     assert_eq!(v["custom"], "Tautulli.config");
@@ -463,8 +467,42 @@ async fn appload_returns_what_the_item_form_reads() {
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["icon"], "tautulli.png");
-    assert_eq!(v["sha"], "abc");
+    assert_eq!(v["sha"], "1df5677d3552ef97eaa6e48e77ba039c2bc90434");
+    // PHP's json_encode, as Heimdall's route closure prints it.
+    assert!(body.contains(r#""website":"https:\/\/tautulli.com""#));
     assert_eq!(app.get("/single/missing").await.1, "null");
+    assert_eq!(app.get("/single/private1").await.0, StatusCode::OK);
+    assert!(app.get("/single/private1").await.1.contains("My App"));
+}
+
+#[tokio::test]
+async fn api_item_export_hides_passwords() {
+    let app = App::new().await;
+    app.item(
+        7,
+        PORTAINER,
+        "http://p.test",
+        json!({"enabled": "1", "username": "admin", "password": "hunter2"}),
+    )
+    .await;
+    let (status, body) = app.get("/api/item").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("hunter2"), "password exported");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let desc: Value = serde_json::from_str(v[0]["description"].as_str().unwrap()).unwrap();
+    assert_eq!(desc["username"], "admin");
+    assert!(desc.get("password").is_none());
+}
+
+#[tokio::test]
+async fn item_form_lists_bundled_and_private_apps() {
+    let app = App::new().await;
+    insert_app(&app.db, "private1", "Zz Private", None, "icons/mine.png").await;
+    let (status, html) = app.get("/items/create").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&format!("<option value=\"{TAUTULLI}\"")));
+    assert!(html.contains("<option value=\"private1\""));
+    assert!(html.contains("\"label\":\"Tautulli\""));
 }
 
 #[tokio::test]
@@ -503,7 +541,7 @@ async fn config_forms_keep_heimdall_field_names_and_hide_passwords() {
             .await
             .unwrap();
 
-    let html = rdash::enhanced::config_form(PORTAINER, Some(&items[0])).unwrap();
+    let html = rdash::enhanced::config_form_lang(PORTAINER, Some(&items[0]), "en").unwrap();
     assert!(!html.contains("hunter2"), "password echoed");
     assert!(html.contains("name=\"config[password]\" type=\"password\" value=\"\""));
     assert!(html.contains("value=\"admin\""));
@@ -512,15 +550,15 @@ async fn config_forms_keep_heimdall_field_names_and_hide_passwords() {
     assert!(html.contains("name=\"config[ignore_tls]\" value=\"1\" checked=\"checked\""));
     assert!(html.contains("name=\"config[enabled]\" value=\"1\" checked=\"checked\""));
 
-    let html = rdash::enhanced::config_form(SPEEDTEST, Some(&items[1])).unwrap();
+    let html = rdash::enhanced::config_form_lang(SPEEDTEST, Some(&items[1]), "en").unwrap();
     assert!(html.contains("name=\"config[availablestats][]\""));
     assert!(html.contains("<option value=\"ping\" selected=\"selected\">Ping</option>"));
     assert!(html.contains("<option value=\"download\">Down</option>"));
     assert!(html.contains("<option value=\"upload\" selected=\"selected\">Up</option>"));
     assert!(!html.contains("value=\"1\" checked"));
 
-    assert!(rdash::enhanced::config_form(NPM, None).is_some());
-    assert!(rdash::enhanced::config_form("nope", None).is_none());
+    assert!(rdash::enhanced::config_form_lang(NPM, None, "en").is_some());
+    assert!(rdash::enhanced::config_form_lang("nope", None, "en").is_none());
 }
 
 #[tokio::test]
@@ -529,11 +567,12 @@ async fn app_list_sync_fills_applications_and_icons() {
     let up = mock().await;
     app.item(1, TAUTULLI, "http://t.test", json!({})).await;
     let www = app.dir.path().join("www");
-    let http = reqwest::Client::new();
-    let n = rdash::enhanced::applist::sync(&app.db, &http, &www, &format!("{up}/list/"))
+    let n = rdash::enhanced::applist::sync(&app.state, &format!("{up}/list/"))
         .await
         .unwrap();
     assert_eq!(n, 5);
+    // The fetched list replaces the bundled one in memory.
+    assert_eq!(app.state.apps.list().len(), 5);
     let rows: Vec<(String, String, bool, String)> =
         sqlx::query_as("SELECT name, icon, enhanced, class FROM applications ORDER BY name")
             .fetch_all(&app.db)
@@ -559,7 +598,13 @@ async fn app_list_sync_fills_applications_and_icons() {
     // Network failure is an error for the caller, not a panic; rows stay.
     let dead = dead_url().await;
     assert!(
-        rdash::enhanced::applist::sync(&app.db, &http, &www, &format!("{dead}/"))
+        rdash::enhanced::applist::sync(&app.state, &format!("{dead}/"))
+            .await
+            .is_err()
+    );
+    // An oversized list is refused, not buffered.
+    assert!(
+        rdash::enhanced::applist::sync(&app.state, &format!("{up}/big/"))
             .await
             .is_err()
     );
