@@ -1,0 +1,43 @@
+<h2>{{ config }} ({{ optional }}) <div class="toggleinput">
+    <label class="name">{{ enable }}</label>
+    <input name="config[enabled]" type="hidden" value="0">
+    <label class="switch">
+        <input type="checkbox" name="config[enabled]" value="1"{% if enabled %} checked="checked"{% endif %} />
+        <span class="slider round"></span>
+    </label>
+</div></h2>
+<div class="items">
+{%- for f in fields %}
+{%- if f.kind == "hidden" %}
+    <input type="hidden" data-config="{{ f.key }}" class="config-item" name="config[{{ f.key }}]" value="{{ f.value }}" />
+{%- else %}
+    <div class="input">
+        <label>{{ f.label }}</label>
+{%- if f.kind == "url" %}
+        <input placeholder="{{ f.placeholder }}" id="override_url" class="form-control" name="config[override_url]" type="text" value="{{ f.value }}">
+{%- else if f.kind == "text" %}
+        <input placeholder="{{ f.placeholder }}" data-config="{{ f.key }}" class="form-control config-item" name="config[{{ f.key }}]" type="text" value="{{ f.value }}">
+{%- else if f.kind == "password" %}
+        <input placeholder="{{ f.placeholder }}" data-config="{{ f.key }}" class="form-control config-item" name="config[{{ f.key }}]" type="password" value="">
+{%- else if f.kind == "toggle" %}
+        <div class="toggleinput" style="margin-top: 26px; padding-left: 15px;">
+            <input class="config-item" data-config="{{ f.key }}" name="config[{{ f.key }}]" type="hidden" value="0">
+            <label class="switch">
+                <input type="checkbox" class="config-item" data-config="{{ f.key }}" name="config[{{ f.key }}]" value="1"{% if f.checked %} checked="checked"{% endif %} />
+                <span class="slider round"></span>
+            </label>
+        </div>
+{%- else if f.kind == "multi" %}
+        <select multiple="multiple" name="config[{{ f.key }}][]">
+{%- for (value, label, selected) in f.options %}
+            <option value="{{ value }}"{% if *selected %} selected="selected"{% endif %}>{{ label }}</option>
+{%- endfor %}
+        </select>
+{%- endif %}
+    </div>
+{%- endif %}
+{%- endfor %}
+    <div class="input">
+        <button style="margin-top: 32px;" class="btn test" id="test_config">Test</button>
+    </div>
+</div>

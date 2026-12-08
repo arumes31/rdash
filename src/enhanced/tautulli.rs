@@ -1,0 +1,60 @@
+//! `SupportedApps\Tautulli`: stream count from `api/v2?cmd=get_activity`.
+
+use reqwest::Method;
+
+use super::{BoxFut, EnhancedApp, Field, Stats, Upstream, esc};
+use crate::view::php_string;
+
+pub struct Tautulli;
+
+impl Tautulli {
+    fn url(up: &Upstream, cmd: &str) -> String {
+        up.url(&format!("api/v2?apikey={}&cmd={cmd}", up.get("apikey")))
+    }
+}
+
+impl EnhancedApp for Tautulli {
+    fn appid(&self) -> &'static str {
+        "93ce76191583a25ac33c1918c5ad0b8a5f260451"
+    }
+
+    fn name(&self) -> &'static str {
+        "Tautulli"
+    }
+
+    fn fields(&self) -> &'static [Field] {
+        &[Field::OverrideUrl, Field::Text("apikey", "app.apps.apikey")]
+    }
+
+    fn test<'a>(&'a self, up: &'a Upstream) -> BoxFut<'a, String> {
+        Box::pin(async move {
+            let (reply, mut status) = up.app_test(&Self::url(up, "arnold")).await;
+            if let Some(r) = reply.filter(|r| r.status == 200)
+                && let Some(err) = r.json().and_then(|j| j.get("error").map(php_string))
+                && !err.is_empty()
+            {
+                status = format!("Failed: {err}");
+            }
+            status
+        })
+    }
+
+    fn livestats<'a>(&'a self, up: &'a Upstream) -> BoxFut<'a, anyhow::Result<Stats>> {
+        Box::pin(async move {
+            let req = up.request(Method::GET, &Self::url(up, "get_activity"));
+            let reply = up
+                .send(req)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Tautulli unreachable"))?;
+            let count = reply
+                .json()
+                .and_then(|j| j.pointer("/response/data/stream_count").cloned())
+                .filter(|v| !v.is_null())
+                .map_or_else(|| "0".into(), |v| php_string(&v));
+            Ok(Stats {
+                status: "inactive",
+                rows: vec![("Stream Count".into(), esc(&count))],
+            })
+        })
+    }
+}

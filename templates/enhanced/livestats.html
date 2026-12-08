@@ -1,0 +1,8 @@
+<ul class="livestats">
+{%- for (title, value) in rows %}
+    <li>
+        <span class="title">{{ title }}</span>
+        <strong>{{ value|safe }}</strong>
+    </li>
+{%- endfor %}
+</ul>
