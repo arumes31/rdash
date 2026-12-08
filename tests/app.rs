@@ -325,7 +325,35 @@ async fn login_with_laravel_bcrypt_hash() {
     // Logged in, the login page sends the visitor on.
     assert_eq!(app.get("/login").await.status, StatusCode::FOUND);
 
+    // The login rotated the CSRF token: the pre-login one is dead.
     let res = app.post_form("/logout", &format!("_token={token}")).await;
+    assert_eq!(res.status.as_u16(), 419);
+    let body = app.get("/items/create").await.body;
+    let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+    let fresh = body[start..start + 40].to_string();
+    assert_ne!(fresh, token);
+
+    // A password change ends the login; /login shows the form instead of looping.
+    sqlx::query("UPDATE users SET password = '$2y$10$abcdefghijklmnopqrstuuchangedhashchangedhashchangedha' WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(app.get("/").await.location(), "/login");
+    assert_eq!(app.get("/login").await.status, StatusCode::OK);
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&db)
+        .await
+        .unwrap();
+    let res = app
+        .post_form("/login", &format!("_token={fresh}&password=correct+horse"))
+        .await;
+    assert_eq!(res.location(), "/");
+    let body = app.get("/items/create").await.body;
+    let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+    let fresh = body[start..start + 40].to_string();
+
+    let res = app.post_form("/logout", &format!("_token={fresh}")).await;
     assert_eq!(res.location(), "/");
     assert_eq!(app.get("/").await.location(), "/login");
 }

@@ -80,6 +80,13 @@ impl App {
         .await
     }
 
+    /// Re-reads the session's CSRF token from a form page (a login rotates it).
+    async fn refresh_token(&mut self) {
+        let body = self.get("/items/create").await.body;
+        let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
+        self.token = body[start..start + 40].to_string();
+    }
+
     /// POSTs a urlencoded form with the session's CSRF token.
     async fn post(&mut self, uri: &str, form: &str) -> Res {
         let body = format!("_token={}&{form}", self.token);
@@ -312,6 +319,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
     assert_eq!(app.get("/").await.location, "/login");
     assert_eq!(app.post("/login", "password=s3cret").await.location, "/");
     assert_eq!(app.get("/").await.status, StatusCode::OK);
+    app.refresh_token().await;
 
     // A password change elsewhere ends this session.
     let new_hash = rdash::db::users::hash_password("changed").unwrap();

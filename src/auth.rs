@@ -2,6 +2,7 @@
 //! login/logout/userselect/autologin routes (Heimdall's LoginController and
 //! UserController::selectUser, CheckAllowed middleware).
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,13 +22,20 @@ use crate::state::AppState;
 use crate::view::{self, AppError, Page};
 
 const COOKIE: &str = "rdash_session";
-/// POST routes Heimdall excludes from CSRF checks (bootstrap/app.php).
+/// POST routes Heimdall excludes from CSRF checks (bootstrap/app.php). Kept: Heimdall's
+/// bundled JS posts to them without a token (no ajaxSetup header); the session cookie is
+/// SameSite=Lax, so a cross-site POST arrives without a session anyway.
 const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
 /// legitimate body (an upload).
 const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
-/// Form bodies buffered at the same time (before auth); others wait for a slot.
+/// Large form bodies buffered at the same time (before auth); others wait for a slot.
 static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+/// Bodies declared up to this size (login, settings, ...) skip the slots, so stalled
+/// uploads cannot hold up a login.
+const SMALL_FORM: u64 = 64 * 1024;
+/// How long a large body waits for a slot before the server answers 503.
+const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Time allowed to send a form body.
 const FORM_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -88,6 +96,10 @@ impl Session {
             s.auth_user = Some(user.id);
             s.auth_tag = tag;
         })
+    }
+    /// `session()->regenerateToken()`.
+    fn regenerate_token(&self) {
+        self.with(|s| s.csrf = random_token())
     }
     fn auth_tag(&self) -> String {
         self.with(|s| s.auth_tag.clone())
@@ -162,6 +174,7 @@ pub fn expects_json(headers: &HeaderMap) -> bool {
         || h("accept").contains("+json")
 }
 
+/// A body Laravel reads `_token`/`_method` from: forms and JSON.
 fn is_form(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -169,6 +182,7 @@ fn is_form(headers: &HeaderMap) -> bool {
         .is_some_and(|ct| {
             ct.starts_with("application/x-www-form-urlencoded")
                 || ct.starts_with("multipart/form-data")
+                || ct.starts_with("application/json")
         })
 }
 
@@ -200,14 +214,24 @@ pub async fn session_middleware(
     // Held until the response: caps the memory buffered form bodies can pin at once.
     let mut _slot = None;
     let body = if parts.method == Method::POST && is_form(&parts.headers) {
-        _slot = Some(
-            FORM_SLOTS
-                .acquire()
-                .await
-                .expect("semaphore is never closed"),
-        );
+        let small = parts
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .is_some_and(|n| n <= SMALL_FORM);
+        if !small {
+            match tokio::time::timeout(SLOT_WAIT, FORM_SLOTS.acquire()).await {
+                Ok(permit) => _slot = Some(permit.expect("semaphore is never closed")),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+        let limit = if small {
+            SMALL_FORM as usize
+        } else {
+            FORM_LIMIT
+        };
         // A client trickling its body must not hold a slot for ever.
-        let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, FORM_LIMIT));
+        let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, limit));
         let bytes = match read.await {
             Ok(Ok(b)) => b,
             Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
@@ -390,10 +414,21 @@ pub fn routes() -> Router<AppState> {
         .route("/home", get(home))
 }
 
-/// The `guest` middleware: a logged-in visitor goes to the intended URL.
-fn guest(session: &Session) -> Option<Response> {
-    let logged_in = session.auth_user_id().is_some();
-    logged_in.then(|| view::redirect(&session.take_intended()).into_response())
+/// The `guest` middleware: a logged-in visitor goes to the intended URL. A login that a
+/// password change ended is dropped here, so the form shows instead of a redirect loop.
+async fn guest(state: &AppState, session: &Session) -> anyhow::Result<Option<Response>> {
+    let Some(id) = session.auth_user_id() else {
+        return Ok(None);
+    };
+    match users::find(&state.db, id).await? {
+        Some(u) if ct_eq(session.auth_tag().as_bytes(), password_tag(&u).as_bytes()) => {
+            Ok(Some(view::redirect(&session.take_intended())))
+        }
+        _ => {
+            session.logout();
+            Ok(None)
+        }
+    }
 }
 
 async fn login_form(
@@ -401,7 +436,7 @@ async fn login_form(
     session: Session,
     CurrentUser(user): CurrentUser,
 ) -> Result<Response, AppError> {
-    if let Some(r) = guest(&session) {
+    if let Some(r) = guest(&state, &session).await? {
         return Ok(r);
     }
     let page = Page::load(&state, &session, &user, "login").await?;
@@ -413,6 +448,75 @@ struct LoginForm {
     password: Option<String>,
 }
 
+/// `RDASH_TRUSTED_PROXIES`: comma-separated IPs/CIDRs (or `*`) whose `X-Forwarded-For`
+/// is believed. Unset: the peer address is the client (no header is trusted).
+static TRUSTED_PROXIES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    std::env::var("RDASH_TRUSTED_PROXIES")
+        .unwrap_or_default()
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+});
+
+/// `ip` is inside `net` (`*`, an address, or `addr/prefix`).
+fn in_net(ip: IpAddr, net: &str) -> bool {
+    if net == "*" {
+        return true;
+    }
+    let (addr, bits) = net.split_once('/').unwrap_or((net, ""));
+    let Ok(addr) = addr.parse::<IpAddr>() else {
+        return false;
+    };
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    let (a, b, width) = match (ip, addr) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() as u128, b.to_bits() as u128, 32),
+        (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits(), b.to_bits(), 128),
+        _ => return false,
+    };
+    let bits: u32 = match bits {
+        "" => width,
+        b => match b.parse() {
+            Ok(n) if n <= width => n,
+            _ => return false,
+        },
+    };
+    // Compare the top `bits` bits of the `width`-bit addresses.
+    let shift = width - bits;
+    bits == 0 || (a >> shift) == (b >> shift)
+}
+
+/// The client address for the login throttle: the peer, or, when the peer is a trusted
+/// proxy, the right-most `X-Forwarded-For` entry that is not itself a trusted proxy.
+fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    client_ip_with(peer, headers, &TRUSTED_PROXIES)
+}
+
+fn client_ip_with(peer: IpAddr, headers: &HeaderMap, trusted: &[String]) -> IpAddr {
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|n| in_net(ip, n));
+    if !is_trusted(peer) {
+        return peer;
+    }
+    let forwarded: Vec<IpAddr> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    let mut client = peer;
+    for ip in forwarded.into_iter().rev() {
+        client = ip;
+        if !is_trusted(ip) {
+            break;
+        }
+    }
+    client
+}
+
 const MAX_ATTEMPTS: u32 = 5;
 const DECAY: Duration = Duration::from_secs(60);
 
@@ -421,9 +525,10 @@ async fn login(
     session: Session,
     CurrentUser(user): CurrentUser,
     connect: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
     axum::Form(form): axum::Form<LoginForm>,
 ) -> Result<Response, AppError> {
-    if let Some(r) = guest(&session) {
+    if let Some(r) = guest(&state, &session).await? {
         return Ok(r);
     }
     let back = view::redirect("/login");
@@ -432,8 +537,9 @@ async fn login(
         session.flash_errors(vec!["The password field is required.".into()]);
         return Ok(back);
     }
-    // shortcut: keyed on the peer address; behind a proxy every visitor shares it.
-    let ip = connect.map(|c| c.0.0.ip().to_string()).unwrap_or_default();
+    let ip = connect
+        .map(|c| client_ip(c.0.0.ip(), &headers).to_string())
+        .unwrap_or_default();
     let key = format!("{}|{ip}", user.username.to_lowercase());
     // Counted before verifying, so parallel guesses cannot all pass the check.
     if !state.limiter.hit(&key, MAX_ATTEMPTS, DECAY) {
@@ -456,6 +562,7 @@ async fn login(
         Some(u) => {
             state.limiter.clear(&key);
             session.login(&u);
+            session.regenerate_token();
             Ok(view::redirect(&session.take_intended()).into_response())
         }
         None => {
@@ -529,5 +636,27 @@ mod tests {
         assert!(t.chars().all(|c| c.is_ascii_alphanumeric()));
         assert!(ct_eq(t.as_bytes(), t.as_bytes()));
         assert!(!ct_eq(b"a", b"b"));
+    }
+
+    #[test]
+    fn trusted_proxy_client_ip() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            "6.6.6.6, 1.2.3.4, 10.0.0.2".parse().unwrap(),
+        );
+        let trusted = vec!["10.0.0.0/8".to_string(), "::1".to_string()];
+        // Untrusted peer: the header is ignored.
+        assert_eq!(client_ip_with(ip("8.8.8.8"), &h, &trusted), ip("8.8.8.8"));
+        // Trusted peer: the right-most untrusted hop, not the spoofable left-most one.
+        assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &trusted), ip("1.2.3.4"));
+        // Nothing trusted (the default): always the peer.
+        assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &[]), ip("10.1.2.3"));
+        assert!(in_net(ip("::ffff:10.9.9.9"), "10.0.0.0/8"));
+        assert!(in_net(ip("::1"), "::1"));
+        assert!(!in_net(ip("11.0.0.1"), "10.0.0.0/8"));
+        assert!(in_net(ip("11.0.0.1"), "*"));
+        assert!(in_net(ip("11.0.0.1"), "0.0.0.0/0"));
     }
 }
