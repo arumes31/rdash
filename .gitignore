@@ -1,0 +1,5 @@
+/target
+graphify-out/
+*.sqlite
+/dev-config/
+.env
