@@ -70,7 +70,8 @@ if you want to undo changes made while rdash ran) and start it again.
 | `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
 | `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
 | `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
-| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (enhanced-app stats always may) |
+| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (enhanced-app stats always may). While `false`, those fetches connect directly to the checked address and ignore `HTTP(S)_PROXY` |
+| `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client for the login throttle. Unset: the peer address is used |
 
 rdash uses root-relative URLs and has no `APP_URL` or sub-path setting: serve it at the root of
 its own host name (`dash.example.com`, not `example.com/dash`). Heimdall's `APP_URL` in
