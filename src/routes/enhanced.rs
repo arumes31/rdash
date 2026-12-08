@@ -96,7 +96,7 @@ async fn test_config(
     };
     // Laravel turns "" into null; a missing password is filled from the stored item.
     if data.contains_key("password")
-        && get("password").is_empty()
+        && matches!(get("password").as_str(), "" | "*****")
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
         && let Some(pw) = enhanced::item_config(&item).get("password").cloned()

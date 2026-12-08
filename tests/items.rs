@@ -380,6 +380,21 @@ async fn update_with_tags() {
         ("New Title", false, "icons/keep.png")
     );
     assert_eq!(desc, r#"{"enabled":"1","password":"s3cret"}"#);
+
+    // The "*****" mask Heimdall's JS shows must never replace the stored password.
+    app.post_form(
+        "/items/10",
+        &format!(
+            "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+             &tags[]=0&tags[]={tag_id}&config[enabled]=1&config[password]=*****"
+        ),
+    )
+    .await;
+    let desc: String = sqlx::query_scalar("SELECT description FROM items WHERE id = 10")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(desc, r#"{"enabled":"1","password":"s3cret"}"#);
     let tags: Vec<i64> =
         sqlx::query_scalar("SELECT tag_id FROM item_tag WHERE item_id = 10 ORDER BY tag_id")
             .fetch_all(&db)
