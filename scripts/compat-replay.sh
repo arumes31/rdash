@@ -13,12 +13,14 @@ TOOL=rdash-compat-tool
 SETS=${SETS:-open locked}
 TARGET=${TARGET:-rdash}
 
-cleanup() { docker ps -aq --filter label=rdash-compat=1 | xargs -r docker rm -f >/dev/null; }
+# Containers of this invocation only: an overlapping run keeps its own.
+RUN_ID=${RUN_ID:-$$-$RANDOM}
+cleanup() { docker ps -aq --filter "label=rdash-compat=$RUN_ID" | xargs -r docker rm -f >/dev/null; }
 trap cleanup EXIT
 
 tool() {
   docker run --rm --network rdash-compat -v "$ROOT:/repo" -v /var/run/docker.sock:/var/run/docker.sock \
-    -w /repo/compat "$@"
+    -w /repo/compat -e RDASH_COMPAT_RUN="$RUN_ID" "$@"
 }
 
 docker network inspect rdash-compat >/dev/null 2>&1 || docker network create rdash-compat >/dev/null
@@ -34,7 +36,9 @@ else
   fi
 fi
 
-# Fixture databases from the committed dumps, baked into one image per set.
+# Fixture databases from the committed dumps, baked into one image per set. The work
+# directory is made here first, so it belongs to the host user, not the container's root.
+mkdir -p compat/.work
 tool --entrypoint sh "$TOOL" fixture/build.sh dbs
 for f in $SETS; do
   mkdir -p "compat/.work/ctx-$f"

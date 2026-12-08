@@ -10,12 +10,14 @@ ROOT=$(pwd -W 2>/dev/null || pwd)   # Git Bash on Windows: Docker needs the Wind
 HEIMDALL_IMAGE=${HEIMDALL_IMAGE:-lscr.io/linuxserver/heimdall:latest}
 TOOL=rdash-compat-tool
 
-cleanup() { docker ps -aq --filter label=rdash-compat=1 | xargs -r docker rm -f >/dev/null; }
+# Containers of this invocation only: an overlapping run keeps its own.
+RUN_ID=${RUN_ID:-$$-$RANDOM}
+cleanup() { docker ps -aq --filter "label=rdash-compat=$RUN_ID" | xargs -r docker rm -f >/dev/null; }
 trap cleanup EXIT
 
 tool() {
   docker run --rm --network rdash-compat -v "$ROOT:/repo" -v /var/run/docker.sock:/var/run/docker.sock \
-    -w /repo/compat -e HEIMDALL_VERSION="${HEIMDALL_VERSION:-}" "$@"
+    -w /repo/compat -e HEIMDALL_VERSION="${HEIMDALL_VERSION:-}" -e RDASH_COMPAT_RUN="$RUN_ID" "$@"
 }
 
 docker network inspect rdash-compat >/dev/null 2>&1 || docker network create rdash-compat >/dev/null
@@ -27,9 +29,17 @@ echo "original: $HEIMDALL_VERSION"
 
 # 1. A fresh install: let Heimdall create and seed its own database, then copy it out.
 mkdir -p compat/.work
-docker run -d --name rdash-compat-fresh --label rdash-compat=1 \
+docker run -d --name rdash-compat-fresh --label "rdash-compat=$RUN_ID" \
   -e PUID=1000 -e PGID=1000 -e TZ=Etc/UTC "$HEIMDALL_IMAGE" >/dev/null
-until docker exec rdash-compat-fresh curl -fsS -o /dev/null http://127.0.0.1/health 2>/dev/null; do sleep 2; done
+deadline=$((SECONDS + 300))
+until docker exec rdash-compat-fresh curl -fsS -m 5 -o /dev/null http://127.0.0.1/health 2>/dev/null; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    docker logs rdash-compat-fresh >&2 || true
+    echo "fresh Heimdall did not become healthy in 300s" >&2
+    exit 1
+  fi
+  sleep 2
+done
 docker cp rdash-compat-fresh:/config/www/app.sqlite compat/.work/fresh.sqlite
 docker rm -f rdash-compat-fresh >/dev/null
 

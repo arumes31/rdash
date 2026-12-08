@@ -7,7 +7,7 @@ set -eu
 image="$1"
 port="$2"
 name="rdash-compat-run-$(hostname)-$$"
-docker run -d --rm --name "$name" --label rdash-compat=1 --network rdash-compat \
+docker run -d --rm --name "$name" --label "rdash-compat=${RDASH_COMPAT_RUN:-1}" --network rdash-compat \
   -e PUID=1000 -e PGID=1000 -e TZ=Etc/UTC "$image" >/dev/null
 # rust-anything may SIGKILL this process group, so the container is removed by a watcher in
 # its own session once this shell is gone.
