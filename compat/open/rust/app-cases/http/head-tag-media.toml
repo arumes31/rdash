@@ -4,9 +4,8 @@ path = "/tag/media"
 
 [response]
 status = 200
-optional_headers = ["set-cookie"]
+optional_headers = ["set-cookie", "strict-transport-security"]
 
 [response.headers]
 cache-control = "no-cache, private"
 content-type = "text/html; charset=utf-8"
-strict-transport-security = "max-age=63072000"

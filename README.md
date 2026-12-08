@@ -80,6 +80,13 @@ Docker allows by default; on runtimes that do not, set `RDASH_LISTEN=0.0.0.0:808
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
 as in Heimdall.
 
+Behind a reverse proxy, send `X-Forwarded-Proto: https` so the session cookie is marked
+`Secure`. rdash sends no `Strict-Transport-Security` header (plain-HTTP LAN access keeps working;
+set HSTS in the proxy) and, unlike Heimdall, no `Access-Control-Allow-Origin: *` on `/api/item`,
+so other websites cannot read your item list through your browser. The application list ships
+with the binary (Heimdall's bundled copy) and is refreshed from `appslist.heimdall.site` on start
+and by "Update app list"; offline, the bundled list is used.
+
 ## Enhanced apps
 
 Heimdall downloads PHP classes for live tile stats; rdash implements them natively. Supported:

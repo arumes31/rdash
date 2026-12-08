@@ -4,10 +4,8 @@ path = "/api/item"
 
 [response]
 status = 200
-optional_headers = ["set-cookie"]
+optional_headers = ["set-cookie", "strict-transport-security", "access-control-allow-origin"]
 
 [response.headers]
-access-control-allow-origin = "*"
 cache-control = "no-cache, private"
 content-type = "application/json"
-strict-transport-security = "max-age=63072000"

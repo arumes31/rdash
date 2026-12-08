@@ -22,6 +22,7 @@ against rdash with `app replay`. Everything here is synthetic; no real dashboard
 | `ANALYZE.md` | `rust-anything analyze --whole-app` on the Heimdall source. |
 | `tool.Dockerfile` | rust-anything + Docker CLI + sqlite3 + socat; all of this runs in it. |
 | `fixture.Dockerfile` | Bakes a fixture database into a server image (Heimdall or rdash). |
+| `exceptions.sh` | The deliberate exceptions below, applied to freshly recorded cases. |
 | `servers/run.sh` | The server command rust-anything starts: a fresh fixture container on the `rdash-compat` network, forwarded to the port rust-anything picked. |
 
 Recorded from `lscr.io/linuxserver/heimdall:v2.8.5-ls376` (2026-12-08).
@@ -48,18 +49,27 @@ Per case: status, every response header the original sent (except `Date`, `Serve
 the body byte for byte. `[..]` marks a value that differed between the original's own two runs
 (the random port in absolute URLs, cookie expiry times); it matches anything.
 
-Deliberate exceptions, applied by `scripts/compat-record.sh` after recording:
+Deliberate exceptions, applied by `compat/exceptions.sh` (called from
+`scripts/compat-record.sh`) after recording:
 
 - `Set-Cookie` is listed in `optional_headers` instead of being compared: Laravel's
   `XSRF-TOKEN` + `heimdall_session` cookies are session mechanics; rdash has its own session
   cookie (ADR-005). Auth behaviour is still held by the statuses and redirects.
+- `Strict-Transport-Security: max-age=63072000` (every response, from linuxserver's nginx) is
+  optional: rdash does not send it. It usually runs behind a reverse proxy, which owns HSTS, and
+  plain-HTTP LAN access must keep working.
+- `Access-Control-Allow-Origin: *` on `/api/item` (Laravel's CORS default for `api/*`) is
+  optional: rdash does not send it, so another website cannot read the item list (URLs, API
+  keys in item config) through a visitor's browser on an install without a password.
+- Absolute URLs Laravel builds from the request's `Host` (`http://127.0.0.1:<port>/login` in
+  `Location`, redirect bodies and `/search/items` icons) keep only their path: the host part is
+  `[..]`. rdash answers with root-relative URLs, which keep working behind proxies that rewrite
+  `Host`.
 
 Recorded as the original does it, so rdash has to match (or the lead edits the case on purpose):
 
-- `Strict-Transport-Security: max-age=63072000` on every response (linuxserver's nginx config)
-  and `Cache-Control: no-cache, private` (Laravel).
-- Redirects carry Laravel's small HTML body (`Redirecting to ...`) and an absolute `Location`
-  built from the request's `Host`.
+- `Cache-Control: no-cache, private` (Laravel) on every dynamic response.
+- Redirects carry Laravel's small HTML body (`Redirecting to ...`) as `text/html`.
 - `/titlecolour` answers `text/html` with a leading space: `" white"`, `" black"`, and an empty
   body without `color`.
 - `/single/{appid}` answers `null` (as `text/html`) for an unknown id and the app's JSON from the
