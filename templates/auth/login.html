@@ -1,0 +1,18 @@
+{% extends "layouts/app.html" %}
+
+
+{% block content %}
+<form class="form-horizontal" method="POST" action="/login">
+    <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+    <div class="userlist">
+
+        <div class="user" href="/userselect/{{ user.id }}">
+            <img class="user-img" src="{{ user.avatar_url() }}" />
+            {{ user.username }}
+            <input id="password" type="password" class="form-control" name="password" aria-label="Password" autofocus required>
+            <button type="submit" class="btn btn-primary">Login</button>
+        </div>
+    </div>
+
+</form>
+{% endblock %}

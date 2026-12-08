@@ -1,0 +1,60 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+        <section class="module-container">
+            <header>
+                <div class="section-title">
+                    {{ page.t("app.user.user_list") }}
+                </div>
+                <div class="module-actions">
+                    <a href="/users/create" title="" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
+                    <a href="/" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+                </div>
+            </header>
+
+            <table class="table table-hover">
+                <thead>
+                    <tr>
+                        <th>{{ page.t("app.user.username") }}</th>
+                        <th>{{ page.t("app.apps.password") }}</th>
+                        <th>{{ page.t("app.apps.autologin_url") }}</th>
+                        <th class="text-center" width="100">{{ page.t("app.settings.edit") }}</th>
+                        <th class="text-center" width="100">{{ page.t("app.delete") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {%- if !users.is_empty() %}
+                        {%- for user in users %}
+                            <tr>
+                                <td>{{ user.username }}</td>
+                                <td><i class="fa {% if user.password.is_some() %}fa-check{% else %}fa-times{% endif %}" /></td>
+                                <td>
+                                {%- if let Some(uuid) = user.autologin %}
+                                    <a href="{{ base_url }}/autologin/{{ uuid }}">{{ base_url }}/autologin/{{ uuid }}</a>
+                                {%- else %}
+                                    <i class="fa fa-times" />
+                                {%- endif %}
+                                </td>
+                                <td class="text-center"><a href="/users/{{ user.id }}/edit" title="user.settings.edit "><i class="fas fa-edit"></i></a></td>
+                                <td class="text-center">
+                                    {%- if user.id != 1 %}
+                                        <form method="POST" action="/users/{{ user.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+                                        <button class="link" type="submit"><i class="fa fa-trash-alt"></i></button>
+                                        </form>
+                                    {%- endif %}
+                                </td>
+                            </tr>
+                        {%- endfor %}
+                    {%- else %}
+                        <tr>
+                            <td colspan="4" class="form-error text-center">
+                                <strong>{{ page.t("app.user.settings.no_items") }}</strong>
+                            </td>
+                        </tr>
+                    {%- endif %}
+
+
+                </tbody>
+            </table>
+        </section>
+{% endblock %}

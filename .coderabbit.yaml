@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!assets/public/**"
+    - "!assets/lang/**"
+    - "!compat/**/rust/app-cases/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "src/**/*.rs"
+      instructions: >-
+        rdash is a drop-in replacement for linuxserver/heimdall (see docs/PLAN.md). Flag changes
+        that break compatibility with Heimdall's SQLite schema, routes or page DOM, and any
+        credential from item config reaching logs or the browser.
+chat:
+  auto_reply: true

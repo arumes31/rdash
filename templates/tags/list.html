@@ -1,0 +1,60 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+        <section class="module-container">
+            {%- if page.admin_controls %}
+            <header>
+                <div class="section-title">
+                    {{ page.t("app.apps.tag_list") }}
+                    {%- if trash_count > 0 %}
+                        <a class="trashed" href="/tags?trash=1">{{ page.t("app.apps.view_trash") }} ({{ trash_count }})</a>
+                    {%- endif %}
+
+                </div>
+                <div class="module-actions">
+                    <a href="/tags/create" title="" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
+                    <a href="/" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+                </div>
+            </header>
+
+            <table class="table table-hover">
+                <thead>
+                    <tr>
+                        <th>{{ page.t("app.title") }}</th>
+                        <th>{{ page.t("app.url") }}</th>
+                        <th class="text-center" width="100">{{ page.t("app.settings.edit") }}</th>
+                        <th class="text-center" width="100">{{ page.t("app.delete") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {%- if !apps.is_empty() %}
+                        {%- for app in apps %}
+                            <tr>
+                                <td>{{ app.title }}</td>
+                                <td><a href="{{ app.link }}">{{ app.link }}</a></td>
+                                <td class="text-center"><a href="/tags/{{ app.id }}/edit" title="{{ page.t("app.settings.edit") }} {{ app.title }}"><i class="fas fa-edit"></i></a></td>
+                                <td class="text-center">
+                                        <form method="POST" action="/tags/{{ app.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+                                        <button class="link" type="submit"><i class="fa fa-trash-alt"></i></button>
+                                        </form>
+                                </td>
+                            </tr>
+                        {%- endfor %}
+                    {%- else %}
+                        <tr>
+                            <td colspan="4" class="form-error text-center">
+                                <strong>{{ page.t("app.settings.no_items") }}</strong>
+                            </td>
+                        </tr>
+                    {%- endif %}
+                </tbody>
+            </table>
+            {%- else %}
+            <header>
+                <div class="section-title">
+                    {{ page.t("app.unauthorized_for_form") }}
+                </div>
+            </header>
+            {%- endif %}
+        </section>
+{% endblock %}

@@ -1,0 +1,17 @@
+    <div id="sortable" class="{{ treat_tags_as }}">
+        {%- if treat_tags_as == "categories" %}
+            {%- for category in categories %}
+                <div class="category item-containerz" data-name="{{ category.title }}" data-id="{{ category.id }}">
+                <div class="title"><a draggable="false" href="{{ category.link }}" style="{{ category.style }}">{{ category.title }}</a></div>
+                {%- for app in category.apps %}
+{% include "item.html" %}
+                {%- endfor %}
+                </div>
+            {%- endfor %}
+        {%- else %}
+            {%- for app in apps %}
+{% include "item.html" %}
+            {%- endfor %}
+{% include "add.html" %}
+        {%- endif %}
+    </div>

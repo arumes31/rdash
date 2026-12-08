@@ -1,0 +1,22 @@
+#!/bin/sh
+# Vendors Heimdall's compiled frontend and converts its translations to JSON.
+# Usage: scripts/import-heimdall.sh <path-to-Heimdall-checkout>
+# Needs Docker (php:cli) for the lang conversion. Re-run when bumping Heimdall.
+set -eu
+src=${1:?usage: $0 <heimdall-src>}
+root=$(cd "$(dirname "$0")/.." && pwd)
+pub="$root/assets/public"
+
+rm -rf "$pub" "$root/assets/lang"
+mkdir -p "$pub" "$root/assets/lang"
+cp -R "$src/public/build" "$src/public/css" "$src/public/js" "$src/public/img" "$src/public/webfonts" "$pub/"
+cp "$src"/public/*.png "$src/public/favicon.ico" "$src/public/manifest.json" \
+   "$src/public/browserconfig.xml" "$src/public/robots.txt" "$pub/"
+cp "$src/storage/app/searchproviders.yaml" "$root/assets/searchproviders.yaml"
+
+MSYS_NO_PATHCONV=1 docker run --rm -v "$src/lang:/lang:ro" -v "$root/assets/lang:/out" php:cli php -r '
+foreach (glob("/lang/*/app.php") as $f) {
+    $code = basename(dirname($f));
+    $json = json_encode(include $f, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    file_put_contents("/out/$code.json", $json . "\n");
+}'

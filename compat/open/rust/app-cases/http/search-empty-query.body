@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="UTF-8" />
+        <meta http-equiv="refresh" content="0;url='https://duckduckgo.com/'" />
+
+        <title>Redirecting to https://duckduckgo.com/</title>
+    </head>
+    <body>
+        Redirecting to <a href="https://duckduckgo.com/">https://duckduckgo.com/</a>.
+    </body>
+</html>

@@ -1,0 +1,619 @@
+//! Enhanced apps, app list and helper routes against mocked upstream APIs (synthetic data).
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Query;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::routing::{get, post};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const TAUTULLI: &str = "93ce76191583a25ac33c1918c5ad0b8a5f260451";
+const SPEEDTEST: &str = "c106a4464d1b08d0e35edb92ddfabae6f9dc765f";
+const NPM: &str = "cbfad988a16a9fbcc1812bc206afcc1f73dd36de";
+const PORTAINER: &str = "07b796b3a10eaa8b6f485ed2379187a39400b459";
+
+struct App {
+    dir: TempDir,
+    router: Router,
+    db: SqlitePool,
+    state: rdash::state::AppState,
+}
+
+impl App {
+    async fn new() -> App {
+        let dir = TempDir::new().unwrap();
+        let state = rdash::build_state(dir.path()).await.unwrap();
+        let router = rdash::router(state.clone());
+        let db = SqlitePool::connect(&format!(
+            "sqlite://{}",
+            dir.path().join("www/app.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        App {
+            dir,
+            router,
+            db,
+            state,
+        }
+    }
+
+    async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, String) {
+        self.send(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+    }
+
+    async fn post_form(&self, uri: &str, form: &str) -> (StatusCode, String) {
+        self.send(
+            Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn stats(&self, id: i64) -> Value {
+        let (status, body) = self.get(&format!("/get_stats/{id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_str(&body).unwrap()
+    }
+
+    async fn item(&self, id: i64, appid: &str, url: &str, config: Value) {
+        sqlx::query(
+            "INSERT INTO items (id, title, url, pinned, \"order\", type, user_id, appid, class, description) \
+             VALUES (?, 'App', ?, 1, 0, 0, 1, ?, 'App\\SupportedApps\\X\\X', ?)",
+        )
+        .bind(id)
+        .bind(url)
+        .bind(appid)
+        .bind(config.to_string())
+        .execute(&self.db)
+        .await
+        .unwrap();
+    }
+}
+
+fn enc(s: &str) -> String {
+    serde_urlencoded::to_string([("v", s)]).unwrap()[2..].to_string()
+}
+
+/// A fake Tautulli / NPM / Portainer / Speedtest Tracker / app list on 127.0.0.1.
+async fn mock() -> String {
+    let bearer = |h: &HeaderMap, want: &str| {
+        h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) == Some(want)
+    };
+    let router = Router::new()
+        .route(
+            "/api/v2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q.get("apikey").map(String::as_str) != Some("synthetic-key") {
+                    return axum::Json(json!({"error": "Invalid apikey"}));
+                }
+                match q.get("cmd").map(String::as_str) {
+                    Some("get_activity") => {
+                        axum::Json(json!({"response": {"data": {"stream_count": 3}}}))
+                    }
+                    _ => axum::Json(json!({"response": {"result": "success"}})),
+                }
+            }),
+        )
+        .route(
+            "/api/tokens",
+            post(|axum::Json(b): axum::Json<Value>| async move {
+                if b == json!({"identity": "a@example.test", "secret": "pw"}) {
+                    (StatusCode::OK, axum::Json(json!({"token": "npm-token"})))
+                } else {
+                    (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "no"})))
+                }
+            }),
+        )
+        .route(
+            "/api/reports/hosts",
+            get(move |h: HeaderMap| async move {
+                if bearer(&h, "Bearer npm-token") {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({"proxy": 5, "redirection": 2, "stream": 0, "dead": 1})),
+                    )
+                } else {
+                    (StatusCode::UNAUTHORIZED, axum::Json(json!({})))
+                }
+            }),
+        )
+        .route(
+            "/api/auth",
+            post(|axum::Json(b): axum::Json<Value>| async move {
+                if b == json!({"username": "admin", "password": "pw"}) {
+                    axum::Json(json!({"jwt": "jwt-token"}))
+                } else {
+                    axum::Json(json!({"message": "Invalid credentials"}))
+                }
+            }),
+        )
+        .route(
+            "/api/endpoints",
+            get(move |h: HeaderMap| async move {
+                if !bearer(&h, "Bearer jwt-token") {
+                    return axum::Json(json!([]));
+                }
+                axum::Json(json!([
+                    {"Snapshots": [{"RunningContainerCount": 4, "StoppedContainerCount": 1}]},
+                    {"Snapshots": [{"RunningContainerCount": 2, "StoppedContainerCount": 0}]}
+                ]))
+            }),
+        )
+        .route(
+            "/api/speedtest/latest/",
+            get(|| async {
+                axum::Json(json!({"data": {
+                    "ping": 12.4, "download": 1512.66, "upload": 40.5,
+                    "created_at": "2024-05-01T08:15:00.000000Z"
+                }}))
+            }),
+        )
+        .route(
+            "/list/list.json",
+            get(|| async { include_str!("fixtures/applist-sample.json") }),
+        )
+        .route("/list/icons/tautulli.png", get(|| async { "PNGDATA" }))
+        .route(
+            "/big/list.json",
+            get(|| async { vec![b' '; 11 * 1024 * 1024] }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A URL nothing listens on.
+async fn dead_url() -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    drop(l);
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn get_stats_renders_each_app() {
+    let app = App::new().await;
+    let up = mock().await;
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "1", "apikey": "synthetic-key"}),
+    )
+    .await;
+    // override_url wins over the item URL.
+    app.item(
+        2,
+        NPM,
+        "http://wrong.invalid",
+        json!({"enabled": "1", "override_url": up, "email": "a@example.test", "password": "pw"}),
+    )
+    .await;
+    app.item(
+        3,
+        PORTAINER,
+        &up,
+        json!({"enabled": "1", "dataonly": "1", "username": "admin", "password": "pw", "ignore_tls": "0"}),
+    )
+    .await;
+    app.item(
+        4,
+        SPEEDTEST,
+        &format!("{up}/"),
+        json!({"enabled": "1", "availablestats": ["ping", "download", "created_at", "bogus"]}),
+    )
+    .await;
+
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "inactive");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.starts_with("<ul class=\"livestats\">"), "{html}");
+    assert!(html.contains("<span class=\"title\">Stream Count</span>"));
+    assert!(html.contains("<strong>3</strong>"));
+
+    let html = app.stats(2).await["html"].as_str().unwrap().to_string();
+    assert!(html.contains("<span class=\"title\">Proxy Hosts</span>"));
+    assert!(html.contains("<strong>5</strong>"));
+    assert!(html.contains("<span class=\"title\">Redirection Hosts</span>"));
+    assert!(html.contains("<strong>2</strong>"));
+
+    let s = app.stats(3).await;
+    assert_eq!(s["status"], "active");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.contains("<span class=\"title\">Running</span>"));
+    assert!(html.contains("<strong>6</strong>"));
+    assert!(html.contains("<strong>1</strong>"));
+
+    let html = app.stats(4).await["html"].as_str().unwrap().to_string();
+    let titles: Vec<&str> = html.matches("<span class=\"title\">").collect();
+    assert_eq!(titles.len(), 3, "{html}");
+    assert!(html.contains("<strong>12<span>ms</span></strong>"));
+    assert!(html.contains("<strong>1,513<span>Mbit/s</span></strong>"));
+    assert!(html.contains("<span class=\"title\">Time</span>"));
+    assert!(html.contains("<strong>08:15</strong>"));
+}
+
+#[tokio::test]
+async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
+    let app = App::new().await;
+    let up = mock().await;
+    let dead = dead_url().await;
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "0", "apikey": "synthetic-key"}),
+    )
+    .await;
+    app.item(2, TAUTULLI, &dead, json!({"enabled": "1", "apikey": "k"}))
+        .await;
+    app.item(3, "not-an-enhanced-app", &up, json!({"enabled": "1"}))
+        .await;
+    app.item(
+        4,
+        NPM,
+        &up,
+        json!({"enabled": "1", "email": "a@example.test", "password": "wrong"}),
+    )
+    .await;
+    app.item(5, PORTAINER, "ftp://example.test", json!({"enabled": "1"}))
+        .await;
+    // An error reply (bad API key) is not "0 streams".
+    app.item(6, TAUTULLI, &up, json!({"enabled": "1", "apikey": "wrong"}))
+        .await;
+    let graceful = json!({"status": "inactive", "html": ""});
+    for id in ["1", "2", "3", "4", "5", "6", "999", "abc"] {
+        let (status, body) = app.get(&format!("/get_stats/{id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"status":"inactive","html":""}"#, "id {id}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), graceful);
+    }
+}
+
+#[tokio::test]
+async fn test_config_messages() {
+    let app = App::new().await;
+    let up = mock().await;
+    let dead = dead_url().await;
+    let post = |form: String| {
+        let app = &app;
+        async move { app.post_form("/test_config", &form).await }
+    };
+
+    let ok = format!(
+        "data[url]={}&data[apikey]=synthetic-key&data[type]={TAUTULLI}",
+        enc(&up)
+    );
+    assert_eq!(
+        post(ok).await,
+        (
+            StatusCode::OK,
+            "Successfully communicated with the API".into()
+        )
+    );
+    let bad = format!(
+        "data[url]={}&data[apikey]=nope&data[type]={TAUTULLI}",
+        enc(&up)
+    );
+    assert_eq!(post(bad).await.1, "Failed: Invalid apikey");
+    let down = format!(
+        "data[url]={}&data[apikey]=k&data[type]={TAUTULLI}",
+        enc(&dead)
+    );
+    assert_eq!(post(down).await.1, "General error connecting with API");
+    let none = format!("data[url]=&data[type]={TAUTULLI}");
+    assert_eq!(post(none).await.1, "No URL has been specified");
+
+    // NPM's test hits {url}/api, which the mock does not serve.
+    let npm = format!("data[url]={}&data[type]={NPM}", enc(&up));
+    assert_eq!(
+        post(npm).await.1,
+        "Failed: Please make sure your URL is correct and that there is a trailing slash"
+    );
+    let speed = format!("data[url]={}&data[type]={SPEEDTEST}", enc(&up));
+    assert_eq!(
+        post(speed).await.1,
+        "Successfully communicated with the API"
+    );
+
+    let wrong = format!(
+        "data[url]={}&data[username]=admin&data[password]=x&data[type]={PORTAINER}",
+        enc(&up)
+    );
+    assert_eq!(post(wrong).await.1, "Invalid credentials");
+    let down = format!("data[url]={}&data[type]={PORTAINER}", enc(&dead));
+    assert_eq!(post(down).await.1, "Could not connect to Portainer");
+
+    // An empty password in edit mode is taken from the stored item.
+    app.item(
+        7,
+        PORTAINER,
+        &up,
+        json!({"enabled": "1", "username": "admin", "password": "pw"}),
+    )
+    .await;
+    let stored = format!(
+        "data[url]={}&data[username]=admin&data[password]=&data[id]=7&data[type]={PORTAINER}",
+        enc(&up)
+    );
+    assert_eq!(
+        post(stored).await.1,
+        "Successfully communicated with the API"
+    );
+
+    let unknown = post("data[type]=nope".into()).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn titlecolour_matches_heimdall_helper() {
+    let app = App::new().await;
+    // Expected values computed with Heimdall's get_brightness()/title_color() in PHP.
+    for (color, want) in [
+        ("%23ffffff", " black"),
+        ("%23161b1f", " white"),
+        ("%23fafbfc", " black"),
+        ("%23fff", " black"),
+        ("%23000", " white"),
+        ("%23ff0000", " white"),
+        ("%2300ff00", " black"),
+        ("%23838383", " black"),
+        ("%23828282", " white"),
+        ("%23818181", " white"),
+        ("red", " white"),
+        ("%23ffff", " black"),
+        ("", ""),
+        ("0", ""),
+    ] {
+        let (status, body) = app.get(&format!("/titlecolour?color={color}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, want, "color {color}");
+    }
+    assert_eq!(app.get("/titlecolour").await.1, "");
+}
+
+async fn insert_app(db: &SqlitePool, appid: &str, name: &str, sha: Option<&str>, icon: &str) {
+    sqlx::query(
+        "INSERT INTO applications (appid, name, sha, icon, website, license, description, enhanced, tile_background) \
+         VALUES (?, ?, ?, ?, 'https://example.test', 'MIT', 'An app', 0, 'light')",
+    )
+    .bind(appid)
+    .bind(name)
+    .bind(sha)
+    .bind(icon)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn appload_returns_what_the_item_form_reads() {
+    // Tautulli comes from the bundled list (applications stays empty for it), offline.
+    let app = App::new().await;
+    insert_app(&app.db, "private1", "My App", None, "icons/mine.png").await;
+    // Keep the test offline: the icon is already in place.
+    std::fs::create_dir_all(app.dir.path().join("www/icons")).unwrap();
+    std::fs::write(app.dir.path().join("www/icons/tautulli.png"), "x").unwrap();
+    std::fs::write(app.dir.path().join("www/icons/mine.png"), "x").unwrap();
+    app.item(
+        5,
+        TAUTULLI,
+        "http://t.test",
+        json!({"enabled": "1", "apikey": "k", "password": "secret"}),
+    )
+    .await;
+
+    let (status, body) = app
+        .post_form("/appload", &format!("app={TAUTULLI}&item_id=5"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["appid"], TAUTULLI);
+    assert_eq!(v["name"], "Tautulli");
+    assert!(v["description"].as_str().unwrap().contains("Plex"));
+    assert_eq!(v["enhanced"], true);
+    assert_eq!(v["class"], "App\\SupportedApps\\Tautulli\\Tautulli");
+    assert_eq!(v["custom"], "Tautulli.config");
+    assert_eq!(v["colour"], "#fafbfc");
+    assert_eq!(v["icon"], "tautulli.png");
+    assert_eq!(
+        v["iconview"],
+        "https://appslist.heimdall.site/icons/tautulli.png"
+    );
+    let appvalue: Value = serde_json::from_str(v["appvalue"].as_str().unwrap()).unwrap();
+    assert_eq!(appvalue["apikey"], "k");
+    assert!(appvalue.get("password").is_none(), "password leaked");
+    assert!(!body.contains("secret"));
+
+    // JSON body (itemImport.js), no item: appvalue null.
+    let (status, body) = app
+        .send(
+            Request::post("/appload")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"app": "private1"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["enhanced"], false);
+    assert!(v.get("custom").is_none());
+    assert_eq!(v["icon"], "mine.png");
+    assert_eq!(v["iconview"], "/storage/icons/mine.png");
+
+    assert_eq!(
+        app.post_form("/appload", "app=null").await,
+        (StatusCode::OK, String::new())
+    );
+    let (status, body) = app.post_form("/appload", "app=missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, r#"{"error":"Application not found."}"#);
+
+    let (status, body) = app.get(&format!("/single/{TAUTULLI}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["icon"], "tautulli.png");
+    assert_eq!(v["sha"], "1df5677d3552ef97eaa6e48e77ba039c2bc90434");
+    // PHP's json_encode, as Heimdall's route closure prints it.
+    assert!(body.contains(r#""website":"https:\/\/tautulli.com""#));
+    assert_eq!(app.get("/single/missing").await.1, "null");
+    assert_eq!(app.get("/single/private1").await.0, StatusCode::OK);
+    assert!(app.get("/single/private1").await.1.contains("My App"));
+}
+
+#[tokio::test]
+async fn api_item_export_hides_passwords() {
+    let app = App::new().await;
+    app.item(
+        7,
+        PORTAINER,
+        "http://p.test",
+        json!({"enabled": "1", "username": "admin", "password": "hunter2"}),
+    )
+    .await;
+    let (status, body) = app.get("/api/item").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("hunter2"), "password exported");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let desc: Value = serde_json::from_str(v[0]["description"].as_str().unwrap()).unwrap();
+    assert_eq!(desc["username"], "admin");
+    assert!(desc.get("password").is_none());
+}
+
+#[tokio::test]
+async fn item_form_lists_bundled_and_private_apps() {
+    let app = App::new().await;
+    insert_app(&app.db, "private1", "Zz Private", None, "icons/mine.png").await;
+    let (status, html) = app.get("/items/create").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&format!("<option value=\"{TAUTULLI}\"")));
+    assert!(html.contains("<option value=\"private1\""));
+    assert!(html.contains("\"label\":\"Tautulli\""));
+}
+
+#[tokio::test]
+async fn config_forms_keep_heimdall_field_names_and_hide_passwords() {
+    let app = App::new().await;
+    let (status, html) = app.get("/view/Tautulli.config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("name=\"config[enabled]\""));
+    assert!(html.contains("id=\"override_url\""));
+    assert!(html.contains("name=\"config[apikey]\""));
+    assert!(html.contains("data-config=\"apikey\""));
+    assert!(html.contains("id=\"test_config\""));
+    assert_eq!(app.get("/view/Nope.config").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.get("/view/Tautulli.livestats").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    app.item(
+        1,
+        PORTAINER,
+        "http://p.test",
+        json!({"enabled": "1", "username": "admin", "password": "hunter2", "ignore_tls": "1", "override_url": "https://o.test"}),
+    )
+    .await;
+    app.item(
+        2,
+        SPEEDTEST,
+        "http://s.test",
+        json!({"enabled": "0", "availablestats": ["ping", "upload"]}),
+    )
+    .await;
+    let items: Vec<rdash::db::items::Item> =
+        sqlx::query_as("SELECT * FROM items WHERE id IN (1, 2) ORDER BY id")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+
+    let html = rdash::enhanced::config_form_lang(PORTAINER, Some(&items[0]), "en").unwrap();
+    assert!(!html.contains("hunter2"), "password echoed");
+    assert!(html.contains("name=\"config[password]\" type=\"password\" value=\"\""));
+    assert!(html.contains("value=\"admin\""));
+    assert!(html.contains("value=\"https://o.test\""));
+    assert!(html.contains("name=\"config[dataonly]\" value=\"1\""));
+    assert!(html.contains("name=\"config[ignore_tls]\" value=\"1\" checked=\"checked\""));
+    assert!(html.contains("name=\"config[enabled]\" value=\"1\" checked=\"checked\""));
+
+    let html = rdash::enhanced::config_form_lang(SPEEDTEST, Some(&items[1]), "en").unwrap();
+    assert!(html.contains("name=\"config[availablestats][]\""));
+    assert!(html.contains("<option value=\"ping\" selected=\"selected\">Ping</option>"));
+    assert!(html.contains("<option value=\"download\">Down</option>"));
+    assert!(html.contains("<option value=\"upload\" selected=\"selected\">Up</option>"));
+    assert!(!html.contains("value=\"1\" checked"));
+
+    assert!(rdash::enhanced::config_form_lang(NPM, None, "en").is_some());
+    assert!(rdash::enhanced::config_form_lang("nope", None, "en").is_none());
+}
+
+#[tokio::test]
+async fn app_list_sync_fills_applications_and_icons() {
+    let app = App::new().await;
+    let up = mock().await;
+    app.item(1, TAUTULLI, "http://t.test", json!({})).await;
+    let www = app.dir.path().join("www");
+    let n = rdash::enhanced::applist::sync(&app.state, &format!("{up}/list/"))
+        .await
+        .unwrap();
+    assert_eq!(n, 5);
+    // The fetched list replaces the bundled one in memory.
+    assert_eq!(app.state.apps.list().len(), 5);
+    let rows: Vec<(String, String, bool, String)> =
+        sqlx::query_as("SELECT name, icon, enhanced, class FROM applications ORDER BY name")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[2],
+        (
+            "Portainer".into(),
+            "icons/portainer.svg".into(),
+            true,
+            "App\\SupportedApps\\Portainer\\Portainer".into()
+        )
+    );
+    assert!(!rows[0].2, "Ackee has no native port");
+    assert_eq!(
+        std::fs::read_to_string(www.join("icons/tautulli.png")).unwrap(),
+        "PNGDATA"
+    );
+    assert!(!www.join("icons/portainer.svg").exists());
+
+    // Network failure is an error for the caller, not a panic; rows stay.
+    let dead = dead_url().await;
+    assert!(
+        rdash::enhanced::applist::sync(&app.state, &format!("{dead}/"))
+            .await
+            .is_err()
+    );
+    // An oversized list is refused, not buffered.
+    assert!(
+        rdash::enhanced::applist::sync(&app.state, &format!("{up}/big/"))
+            .await
+            .is_err()
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 5);
+}

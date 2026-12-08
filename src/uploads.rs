@@ -1,0 +1,531 @@
+//! Request forms, uploaded images (ADR-008) and the SSRF-guarded fetch Heimdall's
+//! SafeUrlFetcher does.
+//!
+//! Images are accepted by content, never by client file name or MIME type, stored
+//! under `<config>/www/<dir>/<40 random chars>.<ext>` and recorded as `<dir>/<name>`
+//! exactly like Laravel's `$file->store('<dir>', 'public')`.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, header};
+use reqwest::{StatusCode, Url};
+use serde_json::{Map, Value};
+
+use crate::config::Config;
+
+/// Largest image accepted (upload or icon download).
+pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
+/// Request body limit for routes that take uploads (image plus form fields).
+pub const MAX_BODY: usize = MAX_IMAGE + 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Request input: Laravel's `$request->all()` for urlencoded, multipart and JSON
+// bodies, after TrimStrings and ConvertEmptyStringsToNull.
+// ---------------------------------------------------------------------------
+
+pub enum Upload {
+    Data(Bytes),
+    TooBig,
+}
+
+#[derive(Default)]
+pub struct Input {
+    pub map: Map<String, Value>,
+    /// Uploaded files by field name (only those with content, Laravel's `hasFile`).
+    pub files: HashMap<String, Upload>,
+}
+
+impl Input {
+    /// `$request->input($key)` as a string (null, arrays and false give None).
+    pub fn s(&self, key: &str) -> Option<String> {
+        match self.map.get(key)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(true) => Some("1".into()),
+            _ => None,
+        }
+    }
+
+    /// A string field as normalized (trimmed, empty is None).
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.map.get(key)?.as_str()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub fn file(&self, name: &str) -> Option<&Upload> {
+        self.files.get(name)
+    }
+}
+
+/// Top-level fields Laravel's TrimStrings leaves alone.
+const UNTRIMMED: &[&str] = &["password", "password_confirmation", "current_password"];
+
+pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut input = Input::default();
+    if ct.starts_with("application/json") {
+        if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
+            input.map = m;
+        }
+    } else if let Ok(boundary) = multer::parse_boundary(ct) {
+        let mut mp = multer::Multipart::with_reader(body, boundary);
+        while let Ok(Some(field)) = mp.next_field().await {
+            let name = field.name().unwrap_or("").to_string();
+            if field.file_name().is_some() {
+                let Ok(data) = field.bytes().await else {
+                    continue;
+                };
+                // An empty file input is "no file" (hasFile() is false).
+                if !data.is_empty() {
+                    let upload = if data.len() > MAX_IMAGE {
+                        Upload::TooBig
+                    } else {
+                        Upload::Data(data)
+                    };
+                    input.files.insert(name, upload);
+                }
+            } else if let Ok(text) = field.text().await {
+                insert_php(&mut input.map, &name, Value::String(text));
+            }
+        }
+    } else {
+        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body).unwrap_or_default();
+        for (k, v) in pairs {
+            insert_php(&mut input.map, &k, Value::String(v));
+        }
+    }
+    for (k, v) in input.map.iter_mut() {
+        match v {
+            Value::String(s) if UNTRIMMED.contains(&k.as_str()) => {
+                if s.is_empty() {
+                    *v = Value::Null;
+                }
+            }
+            _ => normalize(v),
+        }
+    }
+    input
+}
+
+/// PHP's default `max_input_nesting_level`.
+const MAX_NESTING: usize = 64;
+
+/// PHP's `a[b][]=v` form key parsing into nested arrays/objects (last value wins).
+fn insert_php(map: &mut Map<String, Value>, key: &str, val: Value) {
+    let (base, mut rest) = match key.find('[') {
+        Some(i) if i > 0 && key.ends_with(']') => (&key[..i], &key[i..]),
+        _ => (key, ""),
+    };
+    let mut path = Vec::new();
+    while let Some(s) = rest.strip_prefix('[') {
+        let Some(end) = s.find(']') else { break };
+        path.push(&s[..end]);
+        rest = &s[end + 1..];
+    }
+    // PHP drops variables nested deeper than max_input_nesting_level (64); so does this,
+    // which also bounds set_path's recursion.
+    if path.len() > MAX_NESTING {
+        return;
+    }
+    set_path(
+        map.entry(base.to_string()).or_insert(Value::Null),
+        &path,
+        val,
+    );
+}
+
+fn set_path(slot: &mut Value, path: &[&str], val: Value) {
+    let Some((first, rest)) = path.split_first() else {
+        *slot = val;
+        return;
+    };
+    if first.is_empty() {
+        if !slot.is_array() {
+            *slot = Value::Array(Vec::new());
+        }
+        if let Value::Array(a) = slot {
+            a.push(Value::Null);
+            if let Some(last) = a.last_mut() {
+                set_path(last, rest, val);
+            }
+        }
+    } else {
+        if !slot.is_object() {
+            *slot = Value::Object(Map::new());
+        }
+        if let Value::Object(o) = slot {
+            set_path(o.entry(first.to_string()).or_insert(Value::Null), rest, val);
+        }
+    }
+}
+
+/// TrimStrings + ConvertEmptyStringsToNull, recursively.
+fn normalize(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            *v = if t.is_empty() {
+                Value::Null
+            } else {
+                Value::String(t.to_string())
+            };
+        }
+        Value::Array(a) => a.iter_mut().for_each(normalize),
+        Value::Object(o) => o.values_mut().for_each(normalize),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Images and outbound fetches
+// ---------------------------------------------------------------------------
+
+/// The extension (Laravel's `guessExtension()`) of an accepted image, by content.
+pub fn sniff_image(data: &[u8], allow_svg: bool) -> Option<&'static str> {
+    let ext = match data {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
+        [0xff, 0xd8, 0xff, ..] => "jpg",
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
+        [0, 0, 1, 0, n, _, ..] if *n > 0 => "ico",
+        // BITMAPFILEHEADER: "BM", file size, two reserved u16 (zero), pixel offset.
+        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] if data.len() >= 26 => "bmp",
+        _ if allow_svg && is_svg(data) => "svg",
+        _ => return None,
+    };
+    Some(ext)
+}
+
+/// An SVG document without script. Heimdall sanitizes SVGs and refuses ones that still
+/// contain `<script`; rdash refuses any with script or event handlers instead, and
+/// `/storage` is served sandboxed besides.
+fn is_svg(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return false;
+    };
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let lower = text.to_ascii_lowercase();
+    let starts_ok = ["<?xml", "<svg", "<!--", "<!doctype svg"]
+        .iter()
+        .any(|p| lower.starts_with(p));
+    let has_svg = lower.contains("<svg");
+    let active = lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("<foreignobject")
+        || has_event_handler(&lower);
+    starts_ok && has_svg && !active
+}
+
+/// An `on<letters>=` attribute after whitespace, `/` or a quote (`<svg/onload=...>`).
+fn has_event_handler(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    (1..b.len().saturating_sub(2)).any(|i| {
+        (b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'/' | b'"' | b'\''))
+            && b[i] == b'o'
+            && b[i + 1] == b'n'
+            && {
+                let rest = &b[i + 2..];
+                let n = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+                n > 0
+                    && rest[n..]
+                        .iter()
+                        .find(|c| !c.is_ascii_whitespace())
+                        .is_some_and(|c| *c == b'=')
+            }
+    })
+}
+
+/// Stores image bytes under `<www>/<dir>/` and returns the DB value `<dir>/<name>.<ext>`.
+pub async fn store_image(
+    config: &Config,
+    dir: &str,
+    data: &[u8],
+    ext: &str,
+) -> std::io::Result<String> {
+    let folder = config.www_dir().join(dir);
+    tokio::fs::create_dir_all(&folder).await?;
+    let name = format!("{}.{ext}", crate::auth::random_token());
+    tokio::fs::write(folder.join(&name), data).await?;
+    Ok(format!("{dir}/{name}"))
+}
+
+/// Why a guarded fetch was refused (Heimdall's BlockedUrlException).
+#[derive(Debug)]
+pub struct Blocked(pub &'static str);
+
+/// `ALLOW_INTERNAL_REQUESTS=true` turns the private-address check off, as in Heimdall.
+fn allow_internal() -> bool {
+    std::env::var("ALLOW_INTERNAL_REQUESTS")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+}
+
+/// Neither private nor reserved (PHP's FILTER_FLAG_NO_PRIV_RANGE | NO_RES_RANGE, roughly).
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || o[0] == 0
+                || o[0] >= 240
+                || (o[0] == 100 && (o[1] & 0xc0) == 64))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
+/// Checks scheme and host and resolves it; returns the address to pin (None when
+/// internal requests are allowed).
+async fn assert_allowed(url: &Url) -> Result<Option<SocketAddr>, Blocked> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Blocked("Only http and https URLs can be fetched."));
+    }
+    let host = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or(Blocked("URL has no host."))?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = url.port_or_known_default().unwrap_or(80);
+    if allow_internal() {
+        return Ok(None);
+    }
+    let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => tokio::net::lookup_host((host, port))
+            .await
+            .map(Iterator::collect)
+            .unwrap_or_default(),
+    };
+    if addrs.is_empty() {
+        return Err(Blocked("Host could not be resolved."));
+    }
+    if addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        tracing::warn!(host, "blocked access to a private or reserved address");
+        return Err(Blocked("Access to private or reserved IPs is not allowed."));
+    }
+    Ok(Some(addrs[0]))
+}
+
+/// A fetched response: status and (size-capped) body.
+pub struct Fetched {
+    pub status: StatusCode,
+    pub body: Vec<u8>,
+}
+
+/// GET `url` following up to 5 redirects, checking every hop and pinning the
+/// connection to the checked address. `Ok(None)` is a transport failure.
+pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, Blocked> {
+    let mut current = Url::parse(url).map_err(|_| Blocked("URL could not be parsed."))?;
+    for _ in 0..=5 {
+        let pin = assert_allowed(&current).await?;
+        let mut builder = reqwest::Client::builder()
+            .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            // Heimdall fetches with `verify => false` (self-signed home-lab sites).
+            .tls_danger_accept_invalid_certs(true);
+        if let (Some(addr), Some(host)) = (pin, current.host_str()) {
+            // A proxy would resolve the host itself and bypass the checked address, so
+            // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY.
+            builder = builder.resolve(host, addr).no_proxy();
+        }
+        let Ok(client) = builder.build() else {
+            return Ok(None);
+        };
+        let res = match client.get(current.clone()).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(url = %current, "outbound request failed: {e}");
+                return Ok(None);
+            }
+        };
+        let status = res.status();
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(next) = res
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .filter(|l| !l.is_empty())
+                .and_then(|l| current.join(l).ok())
+        {
+            current = next;
+            continue;
+        }
+        return Ok(read_capped(res, max_body)
+            .await
+            .map(|body| Fetched { status, body }));
+    }
+    Err(Blocked("Too many redirects."))
+}
+
+/// The response body, or None when it fails or grows past `max` bytes.
+pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if body.len() + chunk.len() > max {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn php_form_keys_nesting_is_capped() {
+        let mut m = Map::new();
+        let deep = format!("a{}", "[x]".repeat(100_000));
+        insert_php(&mut m, &deep, "1".into());
+        assert!(m.is_empty());
+        insert_php(
+            &mut m,
+            &format!("a{}", "[x]".repeat(MAX_NESTING)),
+            "1".into(),
+        );
+        assert!(m.contains_key("a"));
+    }
+
+    #[test]
+    fn sniffs_bmp() {
+        let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+        bmp.resize(70, 0);
+        assert_eq!(sniff_image(&bmp, false), Some("bmp"));
+        assert_eq!(sniff_image(b"BMnot an image", false), None);
+    }
+
+    #[test]
+    fn php_form_keys() {
+        let mut m = Map::new();
+        insert_php(&mut m, "config[enabled]", "0".into());
+        insert_php(&mut m, "config[apikey]", "k".into());
+        insert_php(&mut m, "config[enabled]", "1".into());
+        insert_php(&mut m, "tags[]", "0".into());
+        insert_php(&mut m, "tags[]", "3".into());
+        insert_php(&mut m, "title", "x".into());
+        assert_eq!(
+            Value::Object(m).to_string(),
+            r#"{"config":{"enabled":"1","apikey":"k"},"tags":["0","3"],"title":"x"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn input_trims_all_but_passwords() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded".parse().unwrap(),
+        );
+        let i = read_input(
+            &h,
+            b"username=+bob+&password=+pw+&email=&password_confirmation=",
+        )
+        .await;
+        assert_eq!(i.get("username"), Some("bob"));
+        assert_eq!(i.get("password"), Some(" pw "));
+        assert_eq!(i.get("email"), None);
+        assert_eq!(i.get("password_confirmation"), None);
+    }
+
+    #[test]
+    fn sniffs_images_by_content() {
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\n....", false), Some("png"));
+        assert_eq!(sniff_image(b"\xff\xd8\xff\xe0", false), Some("jpg"));
+        assert_eq!(sniff_image(b"GIF89a..", false), Some("gif"));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 ", false), Some("webp"));
+        assert_eq!(sniff_image(b"\0\0\x01\0\x01\0", false), Some("ico"));
+        assert_eq!(sniff_image(b"<?php echo 1;", true), None);
+        assert_eq!(sniff_image(b"<html><svg></svg>", true), None);
+        let svg = b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(sniff_image(svg, true), Some("svg"));
+        assert_eq!(sniff_image(svg, false), None);
+        assert_eq!(
+            sniff_image(b"<svg><script>alert(1)</script></svg>", true),
+            None
+        );
+        assert_eq!(sniff_image(b"<svg onload =\"x()\"></svg>", true), None);
+        assert_eq!(sniff_image(b"<svg/onload=x()></svg>", true), None);
+        assert_eq!(sniff_image(b"<svg x=\"\"onload=x()></svg>", true), None);
+        assert_eq!(
+            sniff_image(b"<svg><text>on=1</text></svg>", true),
+            Some("svg")
+        );
+        assert_eq!(
+            sniff_image(b"<svg><a href=\"javascript:x\"/></svg>", true),
+            None
+        );
+    }
+
+    #[test]
+    fn private_addresses_are_not_public() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.1",
+            "172.16.5.4",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_other_schemes_and_private_hosts() {
+        assert!(safe_fetch("file:///etc/passwd", 10).await.is_err());
+        assert!(safe_fetch("http://127.0.0.1:1/", 10).await.is_err());
+        assert!(safe_fetch("http://[::1]/", 10).await.is_err());
+    }
+}

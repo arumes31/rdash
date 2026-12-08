@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+target
+compat
+docs
+scripts
+graphify-out
+dev-config
+*.sqlite
+.env
+Dockerfile
+.dockerignore
+# the image's pinned toolchain builds it; the file would make rustup fetch "stable"
+rust-toolchain.toml

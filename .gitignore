@@ -3,3 +3,5 @@ graphify-out/
 *.sqlite
 /dev-config/
 .env
+compat/.work/
+.claude/

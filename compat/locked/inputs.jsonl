@@ -1,0 +1,17 @@
+{"name":"health","method":"GET","path":"/health"}
+{"name":"dash","method":"GET","path":"/"}
+{"name":"items","method":"GET","path":"/items"}
+{"name":"items-create","method":"GET","path":"/items/create"}
+{"name":"settings","method":"GET","path":"/settings"}
+{"name":"tags","method":"GET","path":"/tags"}
+{"name":"tag-media","method":"GET","path":"/tag/media"}
+{"name":"users","method":"GET","path":"/users"}
+{"name":"home","method":"GET","path":"/home"}
+{"name":"api-item","method":"GET","path":"/api/item"}
+{"name":"search-items","method":"GET","path":"/search/items"}
+{"name":"get-stats","method":"GET","path":"/get_stats/3"}
+{"name":"autocomplete-public","method":"GET","path":"/search/autocomplete?q=test"}
+{"name":"single-public","method":"GET","path":"/single/doesnotexist"}
+{"name":"titlecolour-public","method":"GET","path":"/titlecolour?color=%23ffffff"}
+{"name":"head-login","method":"HEAD","path":"/login"}
+{"name":"head-userselect","method":"HEAD","path":"/userselect"}

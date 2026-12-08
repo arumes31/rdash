@@ -1,0 +1,11 @@
+[request]
+method = "GET"
+path = "/single/07b796b3a10eaa8b6f485ed2379187a39400b459"
+
+[response]
+status = 200
+optional_headers = ["set-cookie", "strict-transport-security"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "text/html; charset=utf-8"

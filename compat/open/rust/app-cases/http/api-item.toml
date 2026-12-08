@@ -1,0 +1,11 @@
+[request]
+method = "GET"
+path = "/api/item"
+
+[response]
+status = 200
+optional_headers = ["set-cookie", "strict-transport-security", "access-control-allow-origin"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "application/json"

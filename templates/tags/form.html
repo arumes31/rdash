@@ -1,0 +1,92 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+
+    {%- if let Some(id) = item_id %}
+    <form method="POST" action="/tags/{{ id }}" id="itemform" enctype="multipart/form-data"><input type="hidden" name="_method" id="_method" value="PATCH"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- else %}
+    <form method="POST" action="/tags" id="itemform" enctype="multipart/form-data"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- endif %}
+    <section class="module-container">
+        {%- if page.admin_controls %}
+        <header>
+            <div class="section-title">{{ page.t("app.apps.add_tag") }}</div>
+            <div class="module-actions">
+            <div class="toggleinput">
+                <label class="name">{{ page.t("app.apps.pinned") }}</label>
+                <input type="hidden" name="pinned" id="pinned" value="0">
+                <label class="switch">
+                    <input type="checkbox" name="pinned" value="1"{% if pinned %} checked="checked"{% endif %} />
+                    <span class="slider round"></span>
+                </label>
+            </div>
+
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/tags" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </header>
+        <div id="create" class="create">
+            <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+
+            <div class="input">
+                <label>{{ page.t("app.apps.tag_name") }} *</label>
+                <input class="form-control" type="text" name="title" id="title"{% if !title.is_empty() %} value="{{ title }}"{% endif %} placeholder="{{ page.t("app.apps.title") }}" required>
+                <hr />
+            </div>
+            <div class="input">
+                <label>{{ page.t("app.apps.colour") }}</label>
+                <input class="form-control color-picker" type="text" name="colour" id="colour"{% if !colour.is_empty() %} value="{{ colour }}"{% endif %} placeholder="{{ page.t("app.apps.hex") }}">
+                <hr />
+            </div>
+            <div class="input">
+                <label>{{ page.t("app.apps.icon") }}</label>
+                <div class="icon-container">
+                    <div id="appimage">
+                    {%- if !icon.is_empty() %}
+                    <img src="/storage/{{ icon }}" />
+                    <input class="form-control" type="hidden" name="icon" id="icon" value="{{ icon }}">
+                    {%- else %}
+                    <img src="/img/heimdall-icon-small.png" />
+                    {%- endif %}
+                    </div>
+                    <div class="upload-btn-wrapper">
+                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <input type="file" id="upload" name="file" />
+                    </div>
+                </div>
+            </div>
+
+            <div id="sapconfig"></div>
+
+        </div>
+        <footer>
+            <div class="section-title">&nbsp;</div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/tags" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </footer>
+        {%- else %}
+        <header>
+            <div class="section-title">
+                {{ page.t("app.unauthorized_for_form") }}
+            </div>
+        </header>
+        {%- endif %}
+    </section>
+
+    </form>
+
+{% endblock %}
+{% block scripts %}
+<script>
+        $( function() {
+
+            var elem = $('.color-picker')[0];
+            var hueb = new Huebee( elem, {
+              // options
+            });
+
+        });
+</script>
+{% endblock %}

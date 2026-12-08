@@ -1,0 +1,60 @@
+{
+ "appcount": 5,
+ "apps": [
+  {
+   "appid": "666a52d2389b1864d0c376ef7d3a84e9cc54edb8",
+   "name": "Ackee",
+   "website": "https://github.com/electerious/Ackee",
+   "license": "MIT License",
+   "description": "Self-hosted, Node.js based analytics tool for those who care about privacy. Ackee runs on your own server, analyzes the traffic of your websites and provides useful statistics in a minimal interface.",
+   "enhanced": false,
+   "tile_background": "light",
+   "icon": "ackee.png",
+   "sha": "8a90b7145a406782c769c09ce1adbaf84b3709b4"
+  },
+  {
+   "appid": "cbfad988a16a9fbcc1812bc206afcc1f73dd36de",
+   "name": "Nginx Proxy Manager",
+   "website": "https://nginxproxymanager.jc21.com",
+   "license": "MIT License",
+   "description": "This project comes as a pre-built docker image that enables you to easily forward to your websites running at home or otherwise, including free SSL, without having to know too much about Nginx or Letsencrypt.",
+   "enhanced": true,
+   "tile_background": "light",
+   "icon": "nginxproxymanager.png",
+   "sha": "0b8e03a7f9a833c0e644f401ee85926b8ba86c73"
+  },
+  {
+   "appid": "07b796b3a10eaa8b6f485ed2379187a39400b459",
+   "name": "Portainer",
+   "website": "https://portainer.io",
+   "license": "zlib License",
+   "description": "Portainer is a simple management solution for Docker. Easily manage your Docker hosts and Docker Swarm clusters via Portainer web user interface.",
+   "enhanced": true,
+   "tile_background": "dark",
+   "icon": "portainer.svg",
+   "sha": "4df4c4b66c29b4f6759d320461d73d97adc8c1a0"
+  },
+  {
+   "appid": "c106a4464d1b08d0e35edb92ddfabae6f9dc765f",
+   "name": "Speedtest Tracker",
+   "website": "https://github.com/alexjustesen/speedtest-tracker",
+   "license": "MIT License",
+   "description": "This program runs a speedtest check every hour and graphs the results. The back-end is written in Laravel and the front-end uses React. It uses the Ookla's speedtest cli package to get the data and uses Chart.js to plot the results.",
+   "enhanced": true,
+   "tile_background": "dark",
+   "icon": "speedtesttracker.png",
+   "sha": "874f5b83ebf951e478b1d44c343d51de39acb482"
+  },
+  {
+   "appid": "93ce76191583a25ac33c1918c5ad0b8a5f260451",
+   "name": "Tautulli",
+   "website": "https://tautulli.com",
+   "license": "GNU General Public License v3.0 only",
+   "description": "A python based web application for monitoring, analytics and notifications for Plex Media Server.",
+   "enhanced": true,
+   "tile_background": "light",
+   "icon": "tautulli.png",
+   "sha": "1df5677d3552ef97eaa6e48e77ba039c2bc90434"
+  }
+ ]
+}

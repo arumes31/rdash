@@ -1,0 +1,61 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+
+    {%- for group in groups %}
+        <section class="module-container">
+            <header>
+                <div class="section-title">
+                    {{ page.t(group.title) }}
+                </div>
+                {%- if loop.first %}
+                <div class="module-actions">
+                    <a href="/import" id="item-import" class="button"><i class="fas fa-file-arrow-up"></i><span>import</span></a>
+                    <a href="#export" id="item-export" class="button"><i class="fas fa-file-arrow-down"></i><span>export</span></a>
+                </div>
+                {%- endif %}
+            </header>
+
+            <table class="table table-hover">
+                <thead>
+                    <tr>
+                        <th>{{ page.t("app.settings.label") }}</th>
+                        <th style="width: 60%;">{{ page.t("app.settings.value") }}</th>
+                        <th class="text-center" style="width: 75px;">{{ page.t("app.settings.edit") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {%- if !group.settings.is_empty() %}
+                        {%- for setting in group.settings %}
+                            <tr>
+                                <td>{{ page.t(setting.label) }}</td>
+                                <td>
+                                    {%- if setting.textarea %}
+                                    <pre>{{ setting.list_value }}</pre>
+                                    {%- else %}
+                                    {{ setting.list_value|safe }}
+                                    {%- endif %}
+                                </td>
+                                <td class="text-center">
+                                    {%- if !setting.system %}
+                                    <a href="/settings/edit/{{ setting.id }}" title="{{ page.t("app.settings.edit") }} {{ setting.label }}" class="secondary"><i class="fa fa-pencil"></i></a>
+                                    {%- endif %}
+                                </td>
+                            </tr>
+                        {%- endfor %}
+                    {%- else %}
+
+                        <tr>
+                            <td colspan="3" class="form-error text-center">
+                                <strong>{{ page.t("app.settings.no_items") }}</strong>
+                            </td>
+                        </tr>
+                    {%- endif %}
+
+
+                </tbody>
+            </table>
+        </section>
+    {%- endfor %}
+
+{% endblock %}

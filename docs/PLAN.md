@@ -40,17 +40,26 @@ cookies); key generated once into `/config/rdash.key` (0600). Same rules as Heim
 a password must log in unless `public_front` lets anonymous view the dashboard; users without a
 password are selected via `/userselect`; `/autologin/{uuid}` works. CSRF: token bound to the
 session, checked on every non-GET request (form `_token` or `X-CSRF-TOKEN` header, as Heimdall's
-JS sends).
+JS sends). The cookie is `Secure` when the request came over https (scheme or
+`X-Forwarded-Proto: https`). Login attempts are counted before the password is checked (5 per
+minute per user and address). No HSTS and no CORS header: those belong to the reverse proxy.
 
 **ADR-006 Enhanced apps.** Heimdall runs downloaded PHP classes for live stats; Rust cannot.
 Implement a native `EnhancedApp` trait and port the apps in use: Tautulli, Speedtest Tracker,
 Nginx Proxy Manager, Portainer. Item config JSON in `items.description` stays the same format.
 Every other app is a plain tile (icon, colour from the `applications` table / app list). Adding
-an app = one Rust module. Credentials in item config are never sent to the browser or logged.
+an app = one Rust module. Credentials in item config are never sent to the browser or logged:
+the stored `password` is removed from the config JSON in `/appload` (`appvalue`) and in the
+`/api/item` export; other keys (API keys, usernames) are kept, as in Heimdall, whose forms echo
+them anyway. Upstream replies are read up to 4 MiB.
 
-**ADR-007 App list.** `check_app_list` / `/single/{appid}` use the public list from
-`https://appslist.heimdall.site` (as Heimdall does) to fill `applications` and download icons.
-Failures are non-fatal.
+**ADR-007 App list.** Like Heimdall, rdash ships the list (`assets/supportedapps.json`,
+Heimdall's bundled `storage/app/supportedapps.json`) and reads apps from it: the item form,
+`/appload` and `/single/{appid}` work offline (`null` for unknown ids; private apps come from the
+`applications` table). On boot and on `check_app_list` a background refresh fetches
+`https://appslist.heimdall.site/list.json` (max 10 MiB), replaces the in-memory list, upserts
+it into `applications` and downloads icons of apps in use: one refresh at a time, at most every
+5 minutes. Failures are non-fatal.
 
 **ADR-008 Uploads.** Icons/backgrounds accept png/jpg/gif/webp/svg/ico by content sniffing,
 random file names, size limit. Everything under `/storage` is served with

@@ -1,0 +1,92 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+
+    {%- if let Some(u) = user %}
+    <form method="POST" action="/users/{{ u.id }}" id="userform" enctype="multipart/form-data"><input type="hidden" name="_method" id="_method" value="PATCH"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- else %}
+    <form method="POST" action="/users" id="userform" enctype="multipart/form-data"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- endif %}
+    <section class="module-container">
+        <header>
+            <div class="section-title">{{ page.t("app.user.add_user") }}</div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/users" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </header>
+        <div id="create" class="create">
+            <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+
+            <div class="input">
+                <label>{{ page.t("app.user.username") }} *</label>
+                <input class="form-control" type="text" name="username" id="appname"{% if let Some(u) = user %} value="{{ u.username }}"{% endif %} placeholder="{{ page.t("app.user.username") }}">
+                <hr />
+            </div>
+            <div class="input">
+                <label>{{ page.t("app.user.email") }} *</label>
+                <input class="form-control" type="text" name="email" id="email"{% if let Some(u) = user %} value="{{ u.email }}"{% endif %} placeholder="email@test.com">
+                <hr />
+            </div>
+            <div class="input">
+            <label>{{ page.t("app.user.avatar") }}</label>
+                <div class="icon-container">
+                    <div id="appimage">
+                    {%- if let Some(avatar) = avatar %}
+                    <img style="max-width: 115px" src="/storage/{{ avatar }}" />
+                    <input class="form-control" type="hidden" name="avatar" id="avatar" value="{{ avatar }}">
+                    {%- else %}
+                    <img style="max-width: 115px" src="/img/heimdall-icon-small.png" />
+                    {%- endif %}
+                    </div>
+                    <div class="upload-btn-wrapper">
+                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <input type="file" id="upload" name="file" />
+                    </div>
+                </div>
+            </div>
+
+        <div style="margin-top: -40px; width: 100%; padding: 0" class="create">
+            <div class="input">
+                <label>{{ page.t("app.apps.password") }} *</label>
+                <input type="password" name="password" id="password">
+                <hr />
+
+            </div>
+            <div class="input">
+                <label>{{ page.t("app.user.password_confirm") }} *</label>
+                <input type="password" name="password_confirmation" id="password_confirmation">
+            </div>
+        </div>
+
+        <div class="input">
+                <label>{{ page.t("app.user.secure_front") }}</label>
+                <input type="hidden" name="public_front" id="public_front" value="0">
+                <label class="switch">
+                    <input type="checkbox" name="public_front" value="1"{% if public_front %} checked="checked"{% endif %} />
+                    <span class="slider round"></span>
+                </label>
+            </div>
+            <div class="input">
+                    <label>{{ page.t("app.user.autologin") }}</label>
+                    <input type="hidden" name="autologin_allow" id="autologin_allow" value="0">
+                    <label class="switch">
+                        <input type="checkbox" name="autologin_allow" value="1"{% if autologin %} checked="checked"{% endif %} />
+                        <span class="slider round"></span>
+                    </label>
+
+                </div>
+
+
+        </div>
+        <footer>
+            <div class="section-title">&nbsp;</div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/users" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </footer>
+    </section>
+    </form>
+
+{% endblock %}
