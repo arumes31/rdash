@@ -19,10 +19,13 @@ use askama::Template;
 use serde_json::{Map, Value};
 
 use crate::db::items::{Item, php_bool};
+pub use crate::view::esc;
 use crate::view::php_string;
 
 /// Every upstream request gives up after this long.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest upstream reply read; a bigger one counts as a failed request.
+const MAX_REPLY: usize = 4 * 1024 * 1024;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -169,7 +172,7 @@ impl Upstream {
         }
         let res = self.client.execute(req).await.ok()?;
         let status = res.status().as_u16();
-        let body = res.bytes().await.ok()?.to_vec();
+        let body = crate::uploads::read_capped(res, MAX_REPLY).await?;
         Some(Reply { status, body })
     }
 
@@ -194,20 +197,16 @@ impl Upstream {
     }
 }
 
-/// HTML-escapes upstream text (Heimdall prints it raw with `{!! !!}`).
-pub fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#039;"),
-            c => out.push(c),
+/// Item config JSON without the stored password (ADR-006): what `/appload` and
+/// `/api/item` hand out. Text that is not a JSON object, or has no password, is unchanged.
+pub fn strip_password(desc: &str) -> String {
+    match serde_json::from_str::<Value>(desc) {
+        Ok(Value::Object(mut m)) if m.contains_key("password") => {
+            m.remove("password");
+            Value::Object(m).to_string()
         }
+        _ => desc.to_string(),
     }
-    out
 }
 
 /// PHP `number_format($n, $decimals)`: half away from zero, `,` thousands, `.` decimals.
@@ -275,11 +274,6 @@ struct ConfigTemplate {
     enable: String,
     enabled: bool,
     fields: Vec<FieldView>,
-}
-
-/// The app's ported `config.blade.php` in English; see [`config_form_lang`].
-pub fn config_form(appid: &str, item: Option<&Item>) -> Option<String> {
-    config_form_lang(appid, item, "en")
 }
 
 /// The app's config form, filled from `item` like Heimdall does (stored passwords are
@@ -375,6 +369,16 @@ mod tests {
         assert_eq!(number_format(-1234.4, 0), "-1,234");
         assert_eq!(number_format(-0.2, 0), "0");
         assert_eq!(number_format(12.0, 0), "12");
+    }
+
+    #[test]
+    fn strip_password_keeps_other_text() {
+        assert_eq!(
+            strip_password(r#"{"apikey":"k","password":"p"}"#),
+            r#"{"apikey":"k"}"#
+        );
+        assert_eq!(strip_password(r#"{"a":"x\/y"}"#), r#"{"a":"x\/y"}"#);
+        assert_eq!(strip_password("plain"), "plain");
     }
 
     #[test]
