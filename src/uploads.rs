@@ -116,6 +116,9 @@ pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
     input
 }
 
+/// PHP's default `max_input_nesting_level`.
+const MAX_NESTING: usize = 64;
+
 /// PHP's `a[b][]=v` form key parsing into nested arrays/objects (last value wins).
 fn insert_php(map: &mut Map<String, Value>, key: &str, val: Value) {
     let (base, mut rest) = match key.find('[') {
@@ -127,6 +130,11 @@ fn insert_php(map: &mut Map<String, Value>, key: &str, val: Value) {
         let Some(end) = s.find(']') else { break };
         path.push(&s[..end]);
         rest = &s[end + 1..];
+    }
+    // PHP drops variables nested deeper than max_input_nesting_level (64); so does this,
+    // which also bounds set_path's recursion.
+    if path.len() > MAX_NESTING {
+        return;
     }
     set_path(
         map.entry(base.to_string()).or_insert(Value::Null),
@@ -203,6 +211,8 @@ pub fn sniff_image(data: &[u8], allow_svg: bool) -> Option<&'static str> {
             ..,
         ] => "webp",
         [0, 0, 1, 0, n, _, ..] if *n > 0 => "ico",
+        // BITMAPFILEHEADER: "BM", file size, two reserved u16 (zero), pixel offset.
+        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] if data.len() >= 26 => "bmp",
         _ if allow_svg && is_svg(data) => "svg",
         _ => return None,
     };
@@ -354,7 +364,9 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
             // Heimdall fetches with `verify => false` (self-signed home-lab sites).
             .tls_danger_accept_invalid_certs(true);
         if let (Some(addr), Some(host)) = (pin, current.host_str()) {
-            builder = builder.resolve(host, addr);
+            // A proxy would resolve the host itself and bypass the checked address, so
+            // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY.
+            builder = builder.resolve(host, addr).no_proxy();
         }
         let Ok(client) = builder.build() else {
             return Ok(None);
@@ -403,6 +415,28 @@ pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php_form_keys_nesting_is_capped() {
+        let mut m = Map::new();
+        let deep = format!("a{}", "[x]".repeat(100_000));
+        insert_php(&mut m, &deep, "1".into());
+        assert!(m.is_empty());
+        insert_php(
+            &mut m,
+            &format!("a{}", "[x]".repeat(MAX_NESTING)),
+            "1".into(),
+        );
+        assert!(m.contains_key("a"));
+    }
+
+    #[test]
+    fn sniffs_bmp() {
+        let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+        bmp.resize(70, 0);
+        assert_eq!(sniff_image(&bmp, false), Some("bmp"));
+        assert_eq!(sniff_image(b"BMnot an image", false), None);
+    }
 
     #[test]
     fn php_form_keys() {
