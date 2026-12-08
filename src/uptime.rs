@@ -156,12 +156,8 @@ pub async fn uptime_json(
         return Ok(Json(HashMap::new()));
     };
     let list = monitors(&state.http, &url, &key).await;
-    // Tags mode shows only pinned apps, so anonymous visitors must not learn about the rest.
-    let tags = crate::db::settings::effective(&state.db, user.id)
-        .await?
-        .get("treat_tags_as")
-        == Some("tags");
-    let apps = items::apps(&state.db, user.id, tags).await?;
+    // Every dashboard view shows pinned apps only, so anonymous visitors must not learn about the rest.
+    let apps = items::apps(&state.db, user.id, true).await?;
     Ok(Json(
         apps.iter()
             .filter_map(|i| status_of(i, &list).map(|s| (i.id, s)))
