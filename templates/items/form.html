@@ -1,0 +1,381 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+
+    {%- if let Some(id) = item_id %}
+    <form method="POST" action="/items/{{ id }}" data-item-id="{{ id }}" id="itemform" enctype="multipart/form-data"><input type="hidden" name="_method" id="_method" value="PATCH"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- else %}
+    <form method="POST" action="/items" id="itemform" enctype="multipart/form-data"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+    {%- endif %}
+    <section class="module-container">
+        {%- if page.admin_controls %}
+        <header>
+            <input type="hidden" name="app_id" id="app_id"{% if let Some(id) = item_id %} value="{{ id }}"{% endif %}>
+            <div class="section-title">{{ page.t("app.apps.preview") }}</div>
+            <div class="module-actions">
+            <div class="toggleinput">
+                <label class="name">{{ page.t("app.apps.pinned") }}</label>
+                <input type="hidden" name="pinned" id="pinned" value="0">
+                <label class="switch">
+                    <input type="checkbox" name="pinned" value="1"{% if pinned %} checked="checked"{% endif %} />
+                    <span class="slider round"></span>
+                </label>
+            </div>
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/items" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </header>
+
+        <div id="tile-preview" class="create">
+                <div class="">
+                    <section class="item-container" data-id="">
+                        <div class="item set-bg-elem" style="background-color: {{ preview.colour }}">
+                            <div class="app-icon-container">
+                                <img class="app-icon" src="{{ preview.icon_url }}" />
+                            </div>
+                            <div class="details">
+                                <div class="title{{ preview.text }}">{{ preview.title }}</div>
+                                {%- if let Some(dataonly) = preview.enhanced %}
+                                <div data-id="{% if let Some(id) = item_id %}{{ id }}{% endif %}" data-dataonly="{{ dataonly }}" class="no-livestats-container"></div>
+                                {%- endif %}
+                            </div>
+                            <a class="link{{ preview.text }}"{% if let Some(target) = preview.target %} target="{{ target }}"{% endif %} href="{{ preview.link }}"><i class="fas {{ preview.link_icon }}"></i></a>
+                        </div>
+                        {%- if let Some(id) = item_id %}
+                        <a class="item-edit" href="/items/{{ id }}/edit"><i class="fas fa-pencil"></i></a>
+                        {%- endif %}
+                    </section>
+                </div>
+                <div class="appoptions">
+                    <div class="optdetails">
+                        <div><button id="optdetails-button" class="dark">{{ page.t("app.apps.apptype") }}</button></div>
+                        <div class="optvalue">
+                            <div class="input">
+                                <select class="form-control config-item" name="appid" id="apptype" data-config="type">{% for o in applist %}<option value="{{ o.value }}"{% if o.selected %} selected="selected"{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="searchwebsite" class="optdetails">
+                        <div><button class="dark">{{ page.t("app.apps.website") }}</button></div>
+                        <div class="optvalue">
+                            <div class="input">
+                            <input class="form-control" type="text" name="website" id="website"{% if !url.is_empty() %} value="{{ url }}"{% endif %} placeholder="{{ page.t("app.apps.website") }}">
+                            <small class="help">Don't forget http(s)://</small>
+                            </div>
+                            <div><button class="btn">Go</button></div>
+                        </div>
+                    </div>
+                </div>
+                <div id="websiteiconoptions"></div>
+            </div>
+
+
+            <header style="border-top: 1px solid #dbdce3;">
+                <div class="section-title">{{ page.t("app.apps.add_application") }}</div>
+            </header>
+
+
+            <div id="create" class="create">
+            <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+            <div class="input">
+                <label>{{ page.t("app.apps.application_name") }} *</label>
+                <input class="form-control" type="text" name="title" id="appname"{% if !title.is_empty() %} value="{{ title }}"{% endif %} placeholder="{{ page.t("app.apps.title") }}" required>
+            </div>
+
+            <div class="input">
+                <label>{{ page.t("app.apps.colour") }}</label>
+                <input class="form-control color-picker set-bg-elem" type="text" name="colour" id="appcolour"{% if !colour.is_empty() %} value="{{ colour }}"{% endif %} placeholder="{{ page.t("app.apps.hex") }}">
+            </div>
+
+            <div class="input">
+                <label>{{ page.t("app.url")|upper }} *</label>
+                <input class="form-control" type="text" name="url" id="appurl"{% if !url.is_empty() %} value="{{ url }}"{% endif %} placeholder="{{ page.t("app.url") }}" required>
+                <small class="help">Don't forget http(s)://</small>
+            </div>
+
+            <div class="input">
+                <label>{{ page.t("app.apps.tags") }} ({{ page.t("app.optional") }})</label>
+                <select class="tags" name="tags[]" id="tags[]" multiple>{% for o in tags %}<option value="{{ o.value }}"{% if o.selected %} selected="selected"{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+            </div>
+
+            <div class="input">
+                <div class="icon-container">
+                    <div id="appimage">
+                    {%- if !icon.is_empty() %}
+                    <img src="/storage/{{ icon }}" />
+                    <input class="form-control" type="hidden" name="icon" id="icon" value="{{ icon }}">
+                    {%- else %}
+                    <img src="/img/heimdall-icon-small.png" />
+                    {%- endif %}
+                    </div>
+                    <div class="upload-btn-wrapper">
+                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <input type="file" id="upload" name="file" />
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <header style="border-top: 1px solid #dbdce3; width: 100%;">
+            <div class="section-title">{{ page.t("app.apps.description") }}</div>
+        </header>
+        <div class="create">
+            <div class="textarea">
+                <textarea name="appdescription" id="appdescription">{{ appdescription }}</textarea>
+            </div>
+
+            {%- if let Some(sub) = sapconfig %}
+            <div id="sapconfig" style="display: block;">
+                {{ sub|safe }}
+            </div>
+            {%- else %}
+            <div id="sapconfig"></div>
+            {%- endif %}
+
+        </div>
+        <footer>
+            <div class="section-title">&nbsp;</div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/items" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </footer>
+        {%- else %}
+        <header>
+            <div class="section-title">
+                {{ page.t("app.unauthorized_for_form") }}
+            </div>
+        </header>
+        {%- endif %}
+
+    </section>
+
+    </form>
+
+{% endblock %}
+{% block scripts %}
+<script src="/js/select2.min.js"></script>
+<script>
+        $( function() {
+
+            var base = (document.querySelector('base') || {}).href;
+
+            var elem = $('.color-picker')[0];
+            var hueb = new Huebee( elem, {
+              // options
+              setBGColor: '.set-bg-elem'
+            });
+
+            hueb.on( 'change', function( color, hue, sat, lum ) {
+                $.get('/titlecolour', {color}, function(data) {
+                    $('#tile-preview .title').removeClass("black white");
+                    $('#tile-preview .link').removeClass("black white");
+                    $('#tile-preview .title').addClass(data);
+                    $('#tile-preview .link').addClass(data);
+                });
+            })
+
+            var availableTags = {{ autocomplete|safe }};
+            console.log(availableTags)
+            $( "#appname" ).autocomplete({
+                source: availableTags,
+                select: function( event, ui ) {
+                    event.preventDefault();
+                    // appload(ui.item.value);
+                    $( "#appname" ).val(ui.item.label)
+                    $('#apptype').val(ui.item.value).change()
+                }
+            });
+            // initial load
+            $('#tile-preview .title').text($('#appname').val());
+            $('#tile-preview .item').css('backgroundColor', $('#appcolour').val());
+            $('#tile-preview .app-icon').attr('src', $('#appimage img').attr('src'));
+
+            // Updates
+            $('#appname').on('keyup change', function(e) {
+                $('#tile-preview .title').text($(this).val());
+            })
+            $('#apptype').on('change', function(e) {
+                appload($(this).find('option:selected').val());
+            });
+            $('#appcolour').on('change', function(e) {
+                $('#tile-preview .item').css('backgroundColor', $(this).val());
+            })
+
+            $('#websiteiconoptions').on('click', '.iconbutton', function (e) {
+                const src = $('.selecticon', this).attr('src')
+                $('#appimage').html("<img src='"+src+"' /><input type='hidden' name='icon' value='"+src+"' />");
+                $('#tile-preview .app-icon').attr('src', src);
+
+            }).on('click', '.selectclose', function () {
+                $('#websiteiconoptions').html('')
+            })
+
+            $('.tags').select2();
+            document.getElementById('optdetails-button').addEventListener("click", function(event) {
+                $('#apptype').select2({
+                    placeholder: "Select...",
+                    allowClear: true,
+                    width: "100%"
+                });
+                }, {once: true});
+
+            if($('#appurl').val() !== '') {
+                if ($('#appurl').val().indexOf("://") !== -1) {
+                    $('#appurl').parent().find('.help').hide()
+                }
+            }             
+            if($('#website').val() !== '') {
+                if ($('#website').val().indexOf("://") !== -1) {
+                    $('#website').parent().find('.help').hide()
+                }
+            }             
+            $('#appurl, #website').on('input', function () {
+                if ($(this).val().indexOf("://") !== -1) {
+                    $(this).parent().find('.help').hide()
+                }
+            })
+
+
+            $('#searchwebsite').on('click', 'button.btn', function (e) {
+                e.preventDefault()
+                let websiteurl = $('#searchwebsite input').val()
+                website = btoa(websiteurl)
+                $.get(base + 'items/websitelookup/' + website, function (data) {
+                    const url = new URL(websiteurl)
+                    const websitedata = {}
+                    const parser = new DOMParser()
+                    const document = parser.parseFromString(data, 'text/html')
+
+                    const links = document.getElementsByTagName('link')
+                    websitedata.title = document.getElementsByTagName('title')[0].innerText
+                    const metas = document.getElementsByTagName('meta')
+                    const icons = []
+
+                    for (let i = 0; i < metas.length; i++) {
+                        if (metas[i].getAttribute('name') === 'description') {
+                            websitedata.description = metas[i].getAttribute('content')
+                        }
+                    }
+
+                    for (let i = 0; i < links.length; i++) {
+                        const link = links[i]
+                        const rel = link.getAttribute('rel')
+                        if (rel) {
+                            if (rel.toLowerCase().indexOf('icon') > -1) {
+                                const href = link.getAttribute('href')
+                                // Make sure href is not null / undefined
+                                if (href) {
+                                    if (href.toLowerCase().indexOf('https:') === -1 && href.toLowerCase().indexOf('http:') === -1 && href.indexOf('//') !== 0) {
+                                        let finalBase = ''
+                                        if (websiteurl.endsWith('/')) {
+                                            const baseurl = websiteurl.split('/')
+                                            baseurl.pop()
+                                            finalBase = baseurl.join('/')
+                                        } else {
+                                            finalBase = websiteurl
+                                        }
+
+                                        let absoluteHref = finalBase
+
+                                        if (href.indexOf('/') === 0) {
+                                            absoluteHref += href
+                                        } else {
+                                            const path = url.pathname.split('/')
+                                            path.pop()
+                                            const finalPath = path.join('/')
+                                            absoluteHref += finalPath + '/' + href
+                                        }
+                                        icons.push(encodeURI(absoluteHref))
+                                    } else if (href.indexOf('//') === 0) {
+                                        // Absolute url with no protocol
+                                        const absoluteUrl = url.protocol + href
+                                        icons.push(encodeURI(absoluteUrl))
+                                    } else {
+                                    // Absolute
+                                        icons.push(encodeURI(href))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    websitedata.icons = icons
+
+                    if ($('#appname').val() === '') $('#appname').val(websitedata.title)
+                    if ($('#appurl').val() === '') $('#appurl').val(websiteurl)
+                    $('input[name=pinned]').prop('checked', true);
+                    // $('#appimage').html("<img src='"+websitedata.icons[0]+"' /><input type='hidden' name='icon' value='"+websitedata.icons[0]+"' />");
+                    $('#tile-preview .app-icon').attr('src', $('#appimage img').attr('src'));
+                    $('#tile-preview .title').text($('#appname').val());
+                    $('#websiteiconoptions').html('<div class="header"><span>Select Icon</span><span class="selectclose">Close</span></div><div class="results"></div>')
+                    icons.forEach(icon => {
+                        $('#websiteiconoptions .results').append(`
+    <div class="iconbutton">
+        <img class="selecticon" src="${icon}" />
+        <span class="icon-name">${icon.split('/').pop()}</span>
+    </div>
+`);
+                    })
+                    console.log(websitedata)
+                })
+                console.log(website)
+            })
+
+            $('.optdetails button.dark').on('click', function (e) {
+                e.preventDefault()
+                $(this).parent().next().toggleClass('active')
+            })
+
+            function appload(appvalue) {
+                const itemId = $('input[name="item_id"]').val();
+                if(appvalue == 'null') {
+                    $('#sapconfig').html('').hide();
+                    $('#tile-preview .app-icon').attr('src', '/img/heimdall-icon-small.png');
+                    $('#appimage').html("<img src='/img/heimdall-icon-small.png' />");
+                    $('#sapconfig').html('').hide();
+                } else {
+                    $.post('/appload', { app: appvalue, item_id: itemId }, function(data) {
+                        // Main details
+                        $('#appimage').html("<img src='"+data.iconview+"' /><input type='hidden' name='icon' value='"+data.iconview+"' />");
+                        $('input[name=colour]').val(data.colour);
+                        $('select[name=appid]').val(data.appid);
+                        hueb.setColor( data.colour );
+                        $('input[name=pinned]').prop('checked', true);
+                        // Preview details
+                        $('#tile-preview .app-icon').attr('src', data.iconview);
+                        $('#appdescription').val(data.description);
+                        if($('#appname').val() === '') {
+                            $('#appname').val(data.name)
+                        }
+                        $('#tile-preview .title').text($('#appname').val());
+                        if(data.custom != null) {
+                            $.get(base+'view/'+data.custom, function(getdata) {
+                                $('#sapconfig').html(getdata).show();
+                                // Populate fields in the loaded form with description data
+                                if (data.description) {
+                                    const description = JSON.parse(data.appvalue);
+                                    Object.keys(description).forEach(function(key) {
+                                        const value = description[key];
+                                        const field = $(`#sapconfig [name="config[${key}]"]`);
+                                        if (field.length) {
+                                            if (field.is(':checkbox')) {
+                                                field.prop('checked', value);
+                                            } else {
+                                                field.val(value);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        } else {
+                            $('#sapconfig').html('').hide();
+                        }
+                    }, "json");
+                }
+
+            }
+
+        });
+</script>
+
+{% endblock %}

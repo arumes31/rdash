@@ -489,6 +489,58 @@ pub async fn set_tags(pool: &SqlitePool, item_id: i64, tag_ids: &[i64]) -> sqlx:
     tx.commit().await
 }
 
+/// Item::tags() / parents: the tags of an item visible to the user, by id.
+pub async fn parents(pool: &SqlitePool, user_id: i64, item_id: i64) -> sqlx::Result<Vec<Item>> {
+    sqlx::query_as(concat!(
+        "SELECT i.* FROM items i WHERE i.id IN (SELECT tag_id FROM item_tag WHERE item_id = ?2) AND ",
+        scope!(),
+        " ORDER BY i.id"
+    ))
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// `Item::where('type', 1)->pinned()->orderBy('order')` (pintoggle on the home tag).
+pub async fn pinned_tags(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Item>> {
+    const SQL: &str = concat!(
+        "SELECT i.* FROM items i WHERE i.type = 1 AND i.pinned = 1 AND ",
+        scope!(),
+        by_order!()
+    );
+    fetch(pool, SQL, user_id).await
+}
+
+/// First tag with this exact title (ItemRestController::resolveTags).
+pub async fn find_tag_by_title(
+    pool: &SqlitePool,
+    user_id: i64,
+    title: &str,
+) -> sqlx::Result<Option<Item>> {
+    sqlx::query_as(concat!(
+        "SELECT i.* FROM items i WHERE i.type = 1 AND i.title = ?2 AND ",
+        scope!(),
+        " ORDER BY i.id LIMIT 1"
+    ))
+    .bind(user_id)
+    .bind(title)
+    .fetch_optional(pool)
+    .await
+}
+
+/// `children()->attach($item)`: adds one item_tag row.
+pub async fn attach(pool: &SqlitePool, tag_id: i64, item_id: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO item_tag (item_id, tag_id, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+    )
+    .bind(item_id)
+    .bind(tag_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

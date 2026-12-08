@@ -7,8 +7,7 @@ use std::path::Path;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, header};
 
-/// Largest accepted image.
-pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
+pub use crate::uploads::MAX_IMAGE;
 /// Request body limit for routes that take uploads (image plus form fields).
 pub const MAX_BODY: usize = MAX_IMAGE + 1024 * 1024;
 
@@ -33,41 +32,7 @@ impl std::error::Error for UploadError {}
 
 /// The file extension for an accepted image (png/jpg/gif/webp/svg/ico), by content.
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
-    let ext = match bytes {
-        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => "png",
-        [0xff, 0xd8, 0xff, ..] => "jpg",
-        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => "webp",
-        [0, 0, 1, 0, n, ..] if *n > 0 => "ico",
-        _ => {
-            let text = std::str::from_utf8(bytes).ok()?.to_ascii_lowercase();
-            let head = text.trim_start_matches('\u{feff}').trim_start();
-            // Heimdall refuses SVGs with script; /storage is also served sandboxed.
-            let svg =
-                (head.starts_with("<svg") || head.starts_with("<?xml") || head.starts_with("<!--"))
-                    && text.contains("<svg")
-                    && !text.contains("<script");
-            if !svg {
-                return None;
-            }
-            "svg"
-        }
-    };
-    Some(ext)
+    crate::uploads::sniff_image(bytes, true)
 }
 
 /// Checks size and content, then writes the image under `dir` with a random name
@@ -77,7 +42,7 @@ pub async fn save_image(dir: &Path, bytes: &[u8]) -> Result<String, UploadError>
         return Err(UploadError::TooBig);
     }
     let ext = sniff(bytes).ok_or(UploadError::NotImage)?;
-    let name = format!("{}.{ext}", random_name());
+    let name = format!("{}.{ext}", crate::uploads::random_name());
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(UploadError::Io)?;
@@ -85,13 +50,6 @@ pub async fn save_image(dir: &Path, bytes: &[u8]) -> Result<String, UploadError>
         .await
         .map_err(UploadError::Io)?;
     Ok(name)
-}
-
-fn random_name() -> String {
-    const CHARS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    (0..40)
-        .map(|_| CHARS[rand::random_range(0..CHARS.len())] as char)
-        .collect()
 }
 
 /// A submitted form: fields (the last value of a repeated name wins, like PHP) and
