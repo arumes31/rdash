@@ -2,6 +2,7 @@ pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod enhanced;
 pub mod i18n;
 pub mod routes;
 pub mod search;
@@ -20,8 +21,17 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::state::AppState;
 
+/// Installs ring as rustls' crypto provider; reqwest is built without one (`rustls-no-provider`)
+/// so static musl builds need no aws-lc C toolchain. Call before building any reqwest client.
+// ring is deprecated in rustls 0.23.48 only for lacking post-quantum key exchange.
+#[allow(deprecated)]
+pub fn init_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Builds the whole app for a config directory (opens/creates the database).
 pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
+    init_tls();
     let config = Config::new(config_dir);
     let db = db::open(&config.db_path()).await?;
     let state = AppState {

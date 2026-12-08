@@ -32,6 +32,9 @@ async fn serve() -> anyhow::Result<()> {
         .init();
     let listen = rdash::config::listen_addr();
     let app = rdash::build_app(rdash::config::config_dir()).await?;
+    tokio::spawn(rdash::enhanced::applist::sync_on_boot(
+        rdash::config::config_dir(),
+    ));
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
     axum::serve(
@@ -65,6 +68,7 @@ async fn shutdown() {
 
 /// GET http://127.0.0.1:<port>/health for the Docker HEALTHCHECK (no curl in the image).
 async fn healthcheck() -> ExitCode {
+    rdash::init_tls();
     let listen = rdash::config::listen_addr();
     let port = listen.rsplit(':').next().unwrap_or("80");
     let url = format!("http://127.0.0.1:{port}/health");
