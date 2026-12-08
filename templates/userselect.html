@@ -1,0 +1,13 @@
+{% extends "layouts/users.html" %}
+
+{% block content %}
+<div class="userlist">
+{%- for user in users %}
+    <a class="user" href="/userselect/{{ user.id }}">
+        <img class="user-img" src="{{ user.avatar_url() }}" />
+        {{ user.username }}
+    </a>
+{%- endfor %}
+</div>
+
+{% endblock %}

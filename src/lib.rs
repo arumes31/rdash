@@ -1,0 +1,80 @@
+pub mod assets;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod i18n;
+pub mod routes;
+pub mod search;
+pub mod state;
+pub mod view;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Context;
+use axum::Router;
+use axum_extra::extract::cookie::Key;
+use tower_http::trace::TraceLayer;
+
+use crate::config::Config;
+use crate::state::AppState;
+
+/// Builds the whole app for a config directory (opens/creates the database).
+pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
+    let config = Config::new(config_dir);
+    let db = db::open(&config.db_path()).await?;
+    let state = AppState {
+        db,
+        cookie_key: load_or_create_key(&config.key_path())?,
+        config: Arc::new(config),
+        i18n: i18n::get(),
+        http: reqwest::Client::builder()
+            .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?,
+        limiter: Default::default(),
+    };
+    // The session middleware wraps a router that has only a fallback, so it runs
+    // before routing and `_method` spoofing can change which route matches.
+    let app = Router::new()
+        .fallback_service(routes::router(state.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::session_middleware,
+        ));
+    Ok(Router::new()
+        .merge(assets::routes().with_state(state))
+        .fallback_service(app)
+        .layer(TraceLayer::new_for_http()))
+}
+
+/// The cookie encryption key in `<config>/rdash.key`, generated on first start.
+fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
+    if let Ok(bytes) = std::fs::read(path) {
+        return Key::try_from(bytes.as_slice())
+            .context("rdash.key is invalid; delete it to regenerate");
+    }
+    let key = Key::generate();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_private(path, key.master()).with_context(|| format!("writing {}", path.display()))?;
+    Ok(key)
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}

@@ -1,0 +1,117 @@
+table applications
+  col appid varchar notnull default None pk 0
+  col name varchar notnull default None pk 0
+  col sha varchar null default None pk 0
+  col icon varchar null default None pk 0
+  col website varchar null default None pk 0
+  col license varchar null default None pk 0
+  col description TEXT null default None pk 0
+  col enhanced tinyint(1) notnull default '0' pk 0
+  col tile_background varchar notnull default 'dark' pk 0
+  col created_at datetime null default None pk 0
+  col updated_at datetime null default None pk 0
+  col class varchar null default None pk 0
+  index applications_appid_unique unique appid
+  index applications_class_index  class
+  index applications_name_unique unique name
+  index applications_sha_unique unique sha
+table cache
+  col key varchar notnull default None pk 1
+  col value TEXT notnull default None pk 0
+  col expiration INTEGER notnull default None pk 0
+  index sqlite_autoindex_cache_1 unique key
+table cache_locks
+  col key varchar notnull default None pk 1
+  col owner varchar notnull default None pk 0
+  col expiration INTEGER notnull default None pk 0
+  index sqlite_autoindex_cache_locks_1 unique key
+table failed_jobs
+  col id INTEGER notnull default None pk 1
+  col connection TEXT notnull default None pk 0
+  col queue TEXT notnull default None pk 0
+  col payload TEXT notnull default None pk 0
+  col exception TEXT notnull default None pk 0
+  col failed_at datetime notnull default CURRENT_TIMESTAMP pk 0
+table item_tag
+  col item_id INTEGER notnull default None pk 0
+  col tag_id INTEGER notnull default None pk 0
+  col created_at datetime null default None pk 0
+  col updated_at datetime null default None pk 0
+  fk tag_id -> items id CASCADE
+  fk item_id -> items id CASCADE
+  index item_tag_item_id_index  item_id
+  index item_tag_tag_id_index  tag_id
+table items
+  col id INTEGER notnull default None pk 1
+  col title varchar notnull default None pk 0
+  col colour varchar null default None pk 0
+  col icon varchar null default None pk 0
+  col url varchar notnull default None pk 0
+  col description TEXT null default None pk 0
+  col pinned tinyint(1) notnull default '0' pk 0
+  col order INTEGER notnull default '0' pk 0
+  col deleted_at datetime null default None pk 0
+  col created_at datetime null default None pk 0
+  col updated_at datetime null default None pk 0
+  col type INTEGER notnull default '0' pk 0
+  col user_id INTEGER notnull default '1' pk 0
+  col class varchar null default None pk 0
+  col appid varchar null default None pk 0
+  col appdescription TEXT null default None pk 0
+  col role TEXT null default None pk 0
+  index items_type_index  type
+  index items_user_id_index  user_id
+table jobs
+  col id INTEGER notnull default None pk 1
+  col queue varchar notnull default None pk 0
+  col payload TEXT notnull default None pk 0
+  col attempts INTEGER notnull default None pk 0
+  col reserved_at INTEGER null default None pk 0
+  col available_at INTEGER notnull default None pk 0
+  col created_at INTEGER notnull default None pk 0
+  index jobs_queue_index  queue
+table migrations
+  col id INTEGER notnull default None pk 1
+  col migration varchar notnull default None pk 0
+  col batch INTEGER notnull default None pk 0
+table password_reset_tokens
+  col email varchar notnull default None pk 0
+  col token varchar notnull default None pk 0
+  col created_at datetime null default None pk 0
+  index password_resets_email_index  email
+table setting_groups
+  col id INTEGER notnull default None pk 1
+  col title varchar notnull default None pk 0
+  col order INTEGER notnull default '0' pk 0
+table setting_user
+  col setting_id INTEGER notnull default None pk 1
+  col user_id INTEGER notnull default None pk 2
+  col uservalue varchar null default None pk 0
+  fk user_id -> users id CASCADE
+  fk setting_id -> settings id CASCADE
+  index setting_user_setting_id_index  setting_id
+  index setting_user_user_id_index  user_id
+  index sqlite_autoindex_setting_user_1 unique setting_id,user_id
+table settings
+  col id INTEGER notnull default None pk 1
+  col group_id INTEGER notnull default '0' pk 0
+  col key varchar notnull default None pk 0
+  col type varchar notnull default 'text' pk 0
+  col options TEXT null default None pk 0
+  col label varchar notnull default None pk 0
+  col value varchar null default None pk 0
+  col order varchar notnull default '0' pk 0
+  col system tinyint(1) notnull default '0' pk 0
+table users
+  col id INTEGER notnull default None pk 1
+  col username varchar notnull default None pk 0
+  col email varchar notnull default None pk 0
+  col avatar varchar null default None pk 0
+  col password varchar null default None pk 0
+  col autologin varchar null default None pk 0
+  col public_front tinyint(1) notnull default '0' pk 0
+  col remember_token varchar null default None pk 0
+  col created_at datetime null default None pk 0
+  col updated_at datetime null default None pk 0
+  index users_autologin_index  autologin
+  index users_username_unique unique username

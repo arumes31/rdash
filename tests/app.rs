@@ -1,0 +1,478 @@
+//! End-to-end tests against a temp config dir with synthetic data only.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use sqlx::SqlitePool;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+/// A bcrypt hash of "correct horse" made by PHP's password_hash (Laravel format).
+const PHP_HASH: &str = "$2y$12$IrSX/it.8daAe5381cjJg.cztTBs17oTR205fqcAFS7GgyKSRhBHO";
+
+struct App {
+    dir: TempDir,
+    router: Router,
+    cookie: Option<String>,
+}
+
+struct Res {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: String,
+}
+
+impl Res {
+    fn location(&self) -> &str {
+        self.headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+}
+
+impl App {
+    async fn new() -> App {
+        let dir = TempDir::new().unwrap();
+        let router = rdash::build_app(dir.path()).await.unwrap();
+        App {
+            dir,
+            router,
+            cookie: None,
+        }
+    }
+
+    async fn db(&self) -> SqlitePool {
+        SqlitePool::connect(&format!(
+            "sqlite://{}",
+            self.dir.path().join("www/app.sqlite").display()
+        ))
+        .await
+        .unwrap()
+    }
+
+    async fn send(&mut self, req: Request<Body>) -> Res {
+        let mut req = req;
+        if let Some(c) = &self.cookie {
+            req.headers_mut().insert(header::COOKIE, c.parse().unwrap());
+        }
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        if let Some(sc) = res.headers().get(header::SET_COOKIE) {
+            let pair = sc.to_str().unwrap().split(';').next().unwrap().to_string();
+            self.cookie = Some(pair);
+        }
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Res {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    async fn get(&mut self, uri: &str) -> Res {
+        self.send(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+    }
+
+    async fn post_form(&mut self, uri: &str, form: &str) -> Res {
+        self.send(
+            Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// The CSRF token the login form carries.
+    async fn csrf(&mut self) -> String {
+        let body = self.get("/login").await.body;
+        let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+        body[start..start + 40].to_string()
+    }
+}
+
+async fn insert_item(db: &SqlitePool, id: i64, title: &str, colour: &str, extra: &str) {
+    sqlx::query(
+        "INSERT INTO items (id, title, colour, url, pinned, \"order\", type, user_id, description) \
+         VALUES (?, ?, ?, 'https://example.test', 1, ?, 0, 1, ?)",
+    )
+    .bind(id)
+    .bind(title)
+    .bind(colour)
+    .bind(id)
+    .bind(if extra.is_empty() { None } else { Some(extra) })
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO item_tag (item_id, tag_id) VALUES (?, 0)")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn fresh_db_is_seeded_like_heimdall() {
+    let app = App::new().await;
+    let db = app.db().await;
+    let n = |sql: &'static str| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        n("SELECT COUNT(*) FROM migrations WHERE batch = 1").await,
+        20
+    );
+    assert_eq!(n("SELECT COUNT(*) FROM setting_groups").await, 4);
+    assert_eq!(n("SELECT COUNT(*) FROM settings").await, 15);
+    assert_eq!(
+        n("SELECT COUNT(*) FROM items WHERE id = 0 AND title = 'app.dashboard' AND type = 1 AND user_id = 0").await,
+        1
+    );
+    assert_eq!(
+        n("SELECT COUNT(*) FROM users WHERE id = 1 AND username = 'admin' AND password IS NULL")
+            .await,
+        1
+    );
+    let version: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'version'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(version, "2.8.5");
+    let tags: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'treat_tags_as'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(tags, "folders");
+    assert!(app.dir.path().join("rdash.key").is_file());
+
+    // A second start must not touch the existing database.
+    sqlx::query("UPDATE settings SET value = 'tags' WHERE key = 'treat_tags_as'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let _ = rdash::build_app(app.dir.path()).await.unwrap();
+    let tags: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'treat_tags_as'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(tags, "tags");
+}
+
+/// Same shape as `tests/fixtures/heimdall-schema.txt`, dumped from a fresh Heimdall 2.8.5.
+async fn normalized_schema(db: &SqlitePool) -> String {
+    let mut out = String::new();
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence' ORDER BY name",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    for t in tables {
+        out += &format!("table {t}\n");
+        let cols: Vec<(String, String, i64, Option<String>, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid",
+        )
+        .bind(&t)
+        .fetch_all(db)
+        .await
+        .unwrap();
+        for (name, ty, notnull, dflt, pk) in cols {
+            let nn = if notnull == 1 { "notnull" } else { "null" };
+            let d = dflt.unwrap_or_else(|| "None".into());
+            out += &format!("  col {name} {ty} {nn} default {d} pk {pk}\n");
+        }
+        let fks: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT \"from\", \"table\", \"to\", on_delete FROM pragma_foreign_key_list(?) ORDER BY id, seq",
+        )
+        .bind(&t)
+        .fetch_all(db)
+        .await
+        .unwrap();
+        for (from, table, to, on_delete) in fks {
+            out += &format!("  fk {from} -> {table} {to} {on_delete}\n");
+        }
+        let idx: Vec<(String, i64)> =
+            sqlx::query_as("SELECT name, \"unique\" FROM pragma_index_list(?) ORDER BY name")
+                .bind(&t)
+                .fetch_all(db)
+                .await
+                .unwrap();
+        for (name, unique) in idx {
+            let cols: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+                    .bind(&name)
+                    .fetch_all(db)
+                    .await
+                    .unwrap();
+            let u = if unique == 1 { "unique" } else { "" };
+            out += &format!("  index {name} {u} {}\n", cols.join(","));
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn schema_equals_heimdall() {
+    let app = App::new().await;
+    let expected = include_str!("fixtures/heimdall-schema.txt").replace("\r\n", "\n");
+    assert_eq!(normalized_schema(&app.db().await).await, expected);
+}
+
+#[tokio::test]
+async fn dashboard_renders_items_with_heimdall_dom() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_item(&db, 1, "Test App", "#161b1f", "").await;
+    insert_item(
+        &db,
+        2,
+        "Live",
+        "#ffffff",
+        r#"{"enabled":true,"dataonly":"1"}"#,
+    )
+    .await;
+    sqlx::query("UPDATE items SET appdescription = 'hover text' WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE settings SET value = 'body{color:red}' WHERE key = 'custom_css'")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let res = app.get("/").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let b = &res.body;
+    for needle in [
+        r#"<div id="sortable" class="folders">"#,
+        r#"<section class="item-container tag-0-dash" data-name="Test App" data-id="1">"#,
+        r#"<div class="item" style="background-color: #161b1f">"#,
+        r#"<img class="app-icon" src="/img/heimdall-icon-small.png" />"#,
+        r#"<div class="title white">Test App</div>"#,
+        r#"class="link white" target="heimdall" href="https://example.test"><i class="fas fa-arrow-alt-to-right"></i></a>"#,
+        r#"<a class="item-edit" href="/items/1/edit">"#,
+        r#"<div class="tooltip">hover text</div>"#,
+        r#"<div data-id="2" data-dataonly="1" class="livestats-container black"></div>"#,
+        r#"<header class="appheader">"#,
+        r#"<div class="details">"#,
+        r#"<section class="add-item">"#,
+        r#"<ul id="pinlist">"#,
+        r#"<div id="config-buttons">"#,
+        r#"<style id="custom_css">"#,
+        "body{color:red}",
+        r#"<script id="custom_js">"#,
+        r#"<div id="quicklauncher" class="quicklauncher""#,
+        "/build/assets/app-",
+    ] {
+        assert!(b.contains(needle), "missing {needle}");
+    }
+    assert!(b.find("data-id=\"1\"").unwrap() < b.find("data-id=\"2\"").unwrap());
+}
+
+#[tokio::test]
+async fn empty_dashboard_offers_to_add_items() {
+    let mut app = App::new().await;
+    let res = app.get("/").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(r#"<div class="message-container2">"#));
+    assert!(
+        res.body
+            .contains(r#"<a href="/items/create">Add an application here</a>"#)
+    );
+}
+
+#[tokio::test]
+async fn login_with_laravel_bcrypt_hash() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let res = app.get("/").await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert_eq!(res.location(), "/login");
+
+    let token = app.csrf().await;
+    let res = app
+        .post_form("/login", &format!("_token={token}&password=wrong"))
+        .await;
+    assert_eq!(res.location(), "/login");
+    assert!(
+        app.get("/login")
+            .await
+            .body
+            .contains("These credentials do not match our records.")
+    );
+
+    let res = app
+        .post_form("/login", &format!("_token={token}&password=correct+horse"))
+        .await;
+    assert_eq!(res.location(), "/");
+    assert_eq!(app.get("/").await.status, StatusCode::OK);
+    // Logged in, the login page sends the visitor on.
+    assert_eq!(app.get("/login").await.status, StatusCode::FOUND);
+
+    let res = app.post_form("/logout", &format!("_token={token}")).await;
+    assert_eq!(res.location(), "/");
+    assert_eq!(app.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn rdash_hashes_verify_as_laravel_ones() {
+    let h = rdash::db::users::hash_password("pw").unwrap();
+    assert!(h.starts_with("$2y$10$"));
+    assert!(bcrypt::verify("pw", &h).unwrap());
+}
+
+#[tokio::test]
+async fn public_front_shows_dashboard_without_login() {
+    let mut app = App::new().await;
+    sqlx::query("UPDATE users SET password = ?, public_front = 1 WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    assert_eq!(app.get("/").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn csrf_rejects_post_without_token() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    assert_eq!(app.post_form("/logout", "").await.status.as_u16(), 419);
+    assert_eq!(
+        app.post_form("/logout", "_token=nope")
+            .await
+            .status
+            .as_u16(),
+        419
+    );
+    let res = app
+        .send(
+            Request::post("/logout")
+                .header("x-csrf-token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+}
+
+#[tokio::test]
+async fn method_spoofing_changes_the_routed_method() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    // POST /logout exists; spoofed as DELETE it no longer matches.
+    let res = app
+        .post_form("/logout", &format!("_token={token}&_method=DELETE"))
+        .await;
+    assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn userselect_and_autologin() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query(
+        "INSERT INTO users (id, username, email, password, autologin) VALUES (2, 'bob', 'b@x.test', ?, 'uuid-1')",
+    )
+    .bind(PHP_HASH)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let res = app.get("/userselect").await;
+    assert!(
+        res.body
+            .contains(r#"<a class="user" href="/userselect/2">"#)
+    );
+    assert_eq!(app.get("/userselect/2").await.location(), "/");
+    assert_eq!(app.get("/").await.location(), "/login");
+    assert_eq!(app.get("/userselect/9").await.status, StatusCode::NOT_FOUND);
+
+    assert_eq!(app.get("/autologin/uuid-1").await.location(), "/");
+    let res = app.get("/").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(r#"<div id="switchuser">"#));
+}
+
+#[tokio::test]
+async fn storage_serves_uploads_sandboxed_and_blocks_traversal() {
+    let mut app = App::new().await;
+    let icons = app.dir.path().join("www/icons");
+    std::fs::create_dir_all(&icons).unwrap();
+    std::fs::write(icons.join("a.svg"), "<svg/>").unwrap();
+
+    let res = app.get("/storage/icons/a.svg").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-security-policy"], "sandbox");
+    assert_eq!(res.headers["x-content-type-options"], "nosniff");
+    assert_eq!(res.headers["content-type"], "image/svg+xml");
+
+    for bad in [
+        "/storage/app.sqlite",
+        "/storage/icons",
+        "/storage/icons/",
+        "/storage/icons/../app.sqlite",
+        "/storage/icons/%2e%2e/app.sqlite",
+        "/storage/icons/..%2fapp.sqlite",
+        "/storage/icons/..%5capp.sqlite",
+        "/storage/%2e%2e/rdash.key",
+        "/storage/icons/missing.png",
+    ] {
+        let res = app.get(bad).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{bad}");
+        assert!(!res.body.contains("SQLite"), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn embedded_assets_have_types_and_cache_headers() {
+    let mut app = App::new().await;
+    let page = app.get("/").await.body;
+    let start = page.find("/build/assets/app-").unwrap();
+    let css = &page[start..start + page[start..].find('"').unwrap()];
+    let res = app.get(css).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-type"], "text/css");
+    assert!(
+        res.headers["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    assert!(res.headers.get(header::SET_COOKIE).is_none());
+
+    let res = app.get("/favicon.ico").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(app.get("/js/jquery.min.js").await.status, StatusCode::OK);
+    assert_eq!(app.get("/js/nope.js").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn health_matches_heimdall_and_is_rate_limited() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "One", "#000", "").await;
+    let res = app.get("/health").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, r#"{"status":"ok","items":1,"users":1}"#);
+    for _ in 0..29 {
+        assert_eq!(app.get("/health").await.status, StatusCode::OK);
+    }
+    let res = app.get("/health").await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.body, "Too many attempts.");
+}

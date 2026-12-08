@@ -1,0 +1,27 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+    {%- if page.settings.get("treat_tags_as") == Some("tags") && !taglist.is_empty() %}
+        <div id="taglist" class="taglist" data-default-tag="{{ default_tag }}">
+            <div class="tag white current" data-tag="all">All</div>
+            {%- for tag in taglist %}
+                <div class="tag link{{ tag.text }}" style="background-color: {{ tag.colour }}" data-tag="tag-{{ tag.tag_url }}">{{ tag.title }}</div>
+            {%- endfor %}
+        </div>
+    {%- endif %}
+{{ search_form|safe }}
+
+    {%- if has_apps %}
+{{ sortable|safe }}
+    {%- else %}
+    <div class="message-container2">
+            <div class="alert alert-danger">
+                    <p>{{ no_apps|safe }}</p>
+                    </div>
+
+    </div>
+        <div id="sortable">
+{% let add = sortable.add %}{% include "add.html" %}
+        </div>
+    {%- endif %}
+{% endblock %}
