@@ -92,7 +92,8 @@ async fn options(
     Ok(match s.key.as_str() {
         "search_provider" => crate::search::providers(state)
             .iter()
-            .map(|(_, p)| (p.id.clone(), p.name.clone()))
+            // The YAML key: what the search form's options and /search/items look up.
+            .map(|(key, p)| (key.clone(), p.name.clone()))
             .collect(),
         "default_tag" => {
             // Setting::defaultTagOptions: the home dashboard first, then tags by title.
@@ -295,7 +296,8 @@ async fn update(
         Ok(view::redirect("/settings"))
     };
     let Some(s) = settings::find(&state.db, id).await? else {
-        return fail("not_exists");
+        // Heimdall throws `not_exists`, which has no translation; use the key that does.
+        return fail("not_exist");
     };
     if s.system {
         return Ok(StatusCode::NOT_FOUND.into_response());

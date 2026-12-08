@@ -107,7 +107,15 @@ async fn test_config(
         .await?
         .is_true("skip_tls_verification");
     let up = Upstream::new(data, &state.http, skip_tls);
-    Ok(Html(app.test(&up).await).into_response())
+    // The message can quote the upstream: plain text, never HTML in the dashboard's origin.
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        app.test(&up).await,
+    )
+        .into_response())
 }
 
 /// `{app, item_id}` from a urlencoded (item form) or JSON (import) body.

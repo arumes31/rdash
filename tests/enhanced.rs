@@ -275,8 +275,11 @@ async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
     .await;
     app.item(5, PORTAINER, "ftp://example.test", json!({"enabled": "1"}))
         .await;
+    // An error reply (bad API key) is not "0 streams".
+    app.item(6, TAUTULLI, &up, json!({"enabled": "1", "apikey": "wrong"}))
+        .await;
     let graceful = json!({"status": "inactive", "html": ""});
-    for id in ["1", "2", "3", "4", "5", "999", "abc"] {
+    for id in ["1", "2", "3", "4", "5", "6", "999", "abc"] {
         let (status, body) = app.get(&format!("/get_stats/{id}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, r#"{"status":"inactive","html":""}"#, "id {id}");

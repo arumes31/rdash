@@ -46,11 +46,14 @@ impl EnhancedApp for Tautulli {
                 .send(req)
                 .await
                 .ok_or_else(|| anyhow::anyhow!("Tautulli unreachable"))?;
+            // A refused or malformed reply is an error (empty tile), not "0 streams".
+            anyhow::ensure!(reply.status == 200, "Tautulli answered {}", reply.status);
             let count = reply
                 .json()
                 .and_then(|j| j.pointer("/response/data/stream_count").cloned())
-                .filter(|v| !v.is_null())
-                .map_or_else(|| "0".into(), |v| php_string(&v));
+                .filter(|v| v.is_number() || v.is_string())
+                .map(|v| php_string(&v))
+                .ok_or_else(|| anyhow::anyhow!("Tautulli reply has no stream_count"))?;
             Ok(Stats {
                 status: "inactive",
                 rows: vec![("Stream Count".into(), esc(&count))],

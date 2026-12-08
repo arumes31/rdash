@@ -86,7 +86,15 @@ fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    write_private(path, key.master()).with_context(|| format!("writing {}", path.display()))?;
+    // Written aside, then renamed: a failed write never leaves a truncated key behind.
+    let tmp = path.with_extension("key.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, key.master())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(key)
 }
 

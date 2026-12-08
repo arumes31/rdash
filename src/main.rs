@@ -66,12 +66,13 @@ async fn shutdown() {
     tracing::info!("shutting down");
 }
 
-/// GET http://127.0.0.1:<port>/health for the Docker HEALTHCHECK (no curl in the image).
+/// GET http://<listen address>/health for the Docker HEALTHCHECK (no curl in the image).
 async fn healthcheck() -> ExitCode {
     rdash::init_tls();
-    let listen = rdash::config::listen_addr();
-    let port = listen.rsplit(':').next().unwrap_or("80");
-    let url = format!("http://127.0.0.1:{port}/health");
+    let url = format!(
+        "http://{}/health",
+        probe_addr(&rdash::config::listen_addr())
+    );
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -79,7 +80,7 @@ async fn healthcheck() -> ExitCode {
         Ok(c) => c,
         Err(_) => return ExitCode::FAILURE,
     };
-    match client.get(&url).send().await {
+    match client.get(url.as_str()).send().await {
         Ok(r) if r.status().is_success() => ExitCode::SUCCESS,
         Ok(r) => {
             eprintln!("{url}: {}", r.status());
@@ -89,5 +90,33 @@ async fn healthcheck() -> ExitCode {
             eprintln!("{url}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Where the healthcheck connects: the listen address, with a wildcard (`0.0.0.0`, `[::]`)
+/// replaced by the loopback address of the same family. A host name is used as given.
+fn probe_addr(listen: &str) -> String {
+    let Ok(mut addr) = listen.parse::<SocketAddr>() else {
+        return listen.to_string();
+    };
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    addr.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn probe_addr() {
+        let p = super::probe_addr;
+        assert_eq!(p("0.0.0.0:80"), "127.0.0.1:80");
+        assert_eq!(p("[::]:8080"), "[::1]:8080");
+        assert_eq!(p("[::1]:8080"), "[::1]:8080");
+        assert_eq!(p("192.168.1.5:81"), "192.168.1.5:81");
+        assert_eq!(p("localhost:81"), "localhost:81");
     }
 }
