@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod routes;
 pub mod search;
 pub mod state;
+pub mod uploads;
 pub mod view;
 
 use std::path::Path;

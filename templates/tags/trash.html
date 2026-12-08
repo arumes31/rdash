@@ -1,0 +1,48 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+        <section class="module-container">
+            <header>
+                <div class="section-title">
+                    Showing Deleted Applications
+                </div>
+                <div class="module-actions">
+                    <a href="/tags" title="" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+                </div>
+            </header>
+
+            <table class="table table-hover">
+                <thead>
+                    <tr>
+                        <th>{{ page.t("app.title") }}</th>
+                        <th>Url</th>
+                        <th class="text-center" width="100">{{ page.t("app.restore") }}</th>
+                        <th class="text-center" width="100">{{ page.t("app.delete") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {%- if !trash.is_empty() %}
+                        {%- for app in trash %}
+                            <tr>
+                                <td>{{ app.title }}</td>
+                                <td>{{ page.t("app.url") }}</td>
+                                <td class="text-center"><a href="/tag/restore/{{ app.id }}" title="{{ page.t("app.restore") }} {{ app.title }}"><i class="fas fa-undo"></i></a></td>
+                                <td class="text-center">
+                                        <form method="POST" action="/tags/{{ app.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+                                        <input type="hidden" name="force" value="1" />
+                                        <button type="submit"><i class="fa fa-trash-alt"></i></button>
+                                        </form>
+                                </td>
+                            </tr>
+                        {%- endfor %}
+                    {%- else %}
+                        <tr>
+                            <td colspan="5" class="form-error text-center">
+                                <strong>{{ page.t("app.settings.no_items") }}</strong>
+                            </td>
+                        </tr>
+                    {%- endif %}
+                </tbody>
+            </table>
+        </section>
+{% endblock %}

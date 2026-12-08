@@ -1,0 +1,43 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+    <section class="module-container">
+        {%- if page.admin_controls %}
+        <header>
+            <div class="section-title">{{ page.t("app.import") }}</div>
+            <div class="module-actions">
+                <button type="submit" class="button import-button"><i class="fa fa-save"></i><span>{{ page.t("import") }}</span></button>
+                <a href="/settings" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </header>
+        <div class="create">
+            <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+
+            <div class="input">
+                <input class="form-control" name="import" type="file">
+            </div>
+            <div>
+
+                <ul class="import-status" style="display: block">
+                </ul>
+            </div>
+
+
+        </div>
+        <footer>
+            <div class="section-title">&nbsp;</div>
+            <div class="module-actions">
+                <button type="submit" class="button import-button"><i class="fa fa-save"></i><span>{{ page.t("import") }}</span></button>
+                <a href="/settings" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </footer>
+        {%- else %}
+        <header>
+            <div class="section-title">
+                {{ page.t("app.unauthorized_for_form") }}
+            </div>
+        </header>
+        {%- endif %}
+
+    </section>
+{% endblock %}
