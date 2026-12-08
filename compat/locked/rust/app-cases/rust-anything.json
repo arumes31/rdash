@@ -1,0 +1,40 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "app",
+  "run": [
+    "sh",
+    "/repo/compat/servers/run.sh",
+    "rdash-compat-heimdall-locked",
+    "{port}"
+  ],
+  "normalize": [
+    "timestamps"
+  ],
+  "normalizers": {
+    "cookie": "(XSRF-TOKEN|heimdall_session)=[^;]+"
+  },
+  "timeout_secs": 300,
+  "http": {
+    "ready_secs": 180,
+    "ready_request": "GET /health"
+  },
+  "recorded": [
+    "api-item",
+    "autocomplete-public",
+    "dash",
+    "get-stats",
+    "head-login",
+    "head-userselect",
+    "health",
+    "home",
+    "items",
+    "items-create",
+    "search-items",
+    "settings",
+    "single-public",
+    "tag-media",
+    "tags",
+    "titlecolour-public",
+    "users"
+  ]
+}

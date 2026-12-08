@@ -1,0 +1,12 @@
+[request]
+method = "HEAD"
+path = "/items"
+
+[response]
+status = 200
+optional_headers = ["set-cookie"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "text/html; charset=utf-8"
+strict-transport-security = "max-age=63072000"

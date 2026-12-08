@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/items"
+
+[response]
+status = 302
+optional_headers = ["set-cookie"]
+
+[response.headers]
+cache-control = "no-cache, private"
+content-type = "text/html; charset=utf-8"
+location = "http://127.0.0.1:[..]/login"
+strict-transport-security = "max-age=63072000"
