@@ -155,10 +155,12 @@ is stored in the same format as Heimdall's, so switching back keeps it.
 
 With `RDASH_RUPTIME_URL` and `RDASH_RUPTIME_API_KEY` set, every tile whose app is monitored in
 ruptime shows a status dot (green up, red down and pulsing, amber pending, blue maintenance) and
-its 24-hour uptime; hover it for the response time and the monitor's name. rdash asks ruptime's
+its 24-hour uptime; hover the tile for the response time and the monitor's name. rdash asks ruptime's
 `GET /api/uptime` at most every 30 seconds and matches monitors to tiles by the host of the tile
 URL (a same-named monitor first when several check that host), otherwise by name. Paused
-monitors are ignored. Without the variables nothing changes.
+monitors are ignored. Without the variables nothing changes. The endpoint needs a ruptime that
+includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19) (the `{ok, uptime}` response for
+API keys); older versions leave every indicator blank.
 
 ## Not supported
 

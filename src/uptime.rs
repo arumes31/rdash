@@ -103,8 +103,8 @@ async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> 
 
 fn norm(s: &str) -> String {
     s.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -156,7 +156,12 @@ pub async fn uptime_json(
         return Ok(Json(HashMap::new()));
     };
     let list = monitors(&state.http, &url, &key).await;
-    let apps = items::apps(&state.db, user.id, false).await?;
+    // Tags mode shows only pinned apps, so anonymous visitors must not learn about the rest.
+    let tags = crate::db::settings::effective(&state.db, user.id)
+        .await?
+        .get("treat_tags_as")
+        == Some("tags");
+    let apps = items::apps(&state.db, user.id, tags).await?;
     Ok(Json(
         apps.iter()
             .filter_map(|i| status_of(i, &list).map(|s| (i.id, s)))
@@ -188,6 +193,12 @@ mod tests {
             appdescription: None,
             role: None,
         }
+    }
+
+    #[test]
+    fn keeps_non_ascii_names() {
+        let m = [mon("東京", Some("a.example"), Some(1), true)];
+        assert!(pick(&item("東京", "https://b.example"), &m).is_some());
     }
 
     fn mon(name: &str, host: Option<&str>, status: Option<u8>, active: bool) -> Monitor {
