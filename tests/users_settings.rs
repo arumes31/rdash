@@ -313,6 +313,17 @@ async fn password_user_must_log_in_and_autologin_url_works() {
     assert_eq!(app.post("/login", "password=s3cret").await.location, "/");
     assert_eq!(app.get("/").await.status, StatusCode::OK);
 
+    // A password change elsewhere ends this session.
+    let new_hash = rdash::db::users::hash_password("changed").unwrap();
+    sqlx::query("UPDATE users SET password = ? WHERE id = ?")
+        .bind(&new_hash)
+        .bind(id)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    assert_eq!(app.get("/").await.location, "/login");
+    assert_eq!(app.post("/login", "password=changed").await.location, "/");
+
     // A fresh visitor gets in with the autologin URL.
     let mut other = App {
         dir: TempDir::new().unwrap(),

@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Serialize;
 
 use crate::auth::{AllowPublic, CurrentUser, Session};
@@ -120,8 +122,11 @@ struct Health {
 async fn health(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, AppError> {
-    if !state.limiter.hit("health", 30, Duration::from_secs(60)) {
+    // The container's own HEALTHCHECK comes from loopback; outsiders must not starve it.
+    let local = connect.is_some_and(|c| c.0.0.ip().is_loopback());
+    if !local && !state.limiter.hit("health", 30, Duration::from_secs(60)) {
         return Ok((StatusCode::TOO_MANY_REQUESTS, "Too many attempts.").into_response());
     }
     Ok(Json(Health {

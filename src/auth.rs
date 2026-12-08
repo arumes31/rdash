@@ -42,6 +42,9 @@ struct SessionData {
     /// Laravel `Auth::user()`: who is logged in with a password.
     #[serde(default)]
     auth_user: Option<i64>,
+    /// Tail of the user's password hash at login: a password change ends every session.
+    #[serde(default)]
+    auth_tag: String,
     #[serde(default)]
     csrf: String,
     #[serde(default)]
@@ -74,8 +77,15 @@ impl Session {
     pub fn auth_user_id(&self) -> Option<i64> {
         self.with(|s| s.auth_user)
     }
-    pub fn login(&self, id: i64) {
-        self.with(|s| s.auth_user = Some(id))
+    pub fn login(&self, user: &User) {
+        let tag = password_tag(user);
+        self.with(|s| {
+            s.auth_user = Some(user.id);
+            s.auth_tag = tag;
+        })
+    }
+    fn auth_tag(&self) -> String {
+        self.with(|s| s.auth_tag.clone())
     }
     /// `Auth::logout()`: keeps the selected user.
     pub fn logout(&self) {
@@ -296,9 +306,17 @@ impl FromRequestParts<AppState> for CurrentUser {
     }
 }
 
+/// Last 16 chars of the bcrypt hash (digest part), empty without a password.
+fn password_tag(user: &User) -> String {
+    let h = user.password.as_deref().unwrap_or("");
+    h[h.len().saturating_sub(16)..].to_string()
+}
+
 /// `User::isOpenToVisitor()`: no password, or the visitor is logged in as this user.
 pub fn is_open_to_visitor(user: &User, session: &Session) -> bool {
-    !user.has_password() || session.auth_user_id() == Some(user.id)
+    !user.has_password()
+        || (session.auth_user_id() == Some(user.id)
+            && ct_eq(session.auth_tag().as_bytes(), password_tag(user).as_bytes()))
 }
 
 /// Laravel's unauthenticated response: 401 JSON for AJAX, else redirect to the
@@ -441,10 +459,17 @@ async fn login(
     }
     // Auth::attempt looks the user up by username (the selected user's).
     let found = users::find_by_username(&state.db, &user.username).await?;
-    match found.filter(|u| u.verify_password(&password)) {
+    // bcrypt (cost 10-12) takes 50-250 ms: keep it off the async workers.
+    let found = match found {
+        Some(u) => {
+            tokio::task::spawn_blocking(move || u.verify_password(&password).then_some(u)).await?
+        }
+        None => None,
+    };
+    match found {
         Some(u) => {
             state.limiter.clear(&key);
-            session.login(u.id);
+            session.login(&u);
             Ok(view::redirect(&session.take_intended()).into_response())
         }
         None => {
@@ -493,7 +518,7 @@ async fn autologin(
 ) -> Result<Response, AppError> {
     session.logout();
     if let Some(user) = users::find_by_autologin(&state.db, &uuid).await? {
-        session.login(user.id);
+        session.login(&user);
         session.set_current_user(Some(user.id));
     }
     Ok(view::redirect("/"))
