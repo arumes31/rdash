@@ -69,8 +69,8 @@ if you want to undo changes made while rdash ran) and start it again.
 |---|---|---|
 | `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
 | `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
-
-<!-- TODO(core): add log level and any further variables once the crate defines them. -->
+| `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
+| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (enhanced-app stats always may) |
 
 rdash uses root-relative URLs and has no `APP_URL` or sub-path setting: serve it at the root of
 its own host name (`dash.example.com`, not `example.com/dash`). Heimdall's `APP_URL` in
@@ -98,6 +98,12 @@ Heimdall downloads PHP classes for live tile stats; rdash implements them native
 
 Every other application still works as a normal tile (icon, colour, link). Item configuration
 is stored in the same format as Heimdall's, so switching back keeps it.
+
+## Not supported
+
+Heimdall's ~120 other enhanced-app integrations (tiles work, live stats do not), sub-path
+deployments (`APP_URL`), roles mode, HTTP Basic / `REMOTE_USER` login, password reset by email
+and the S3 storage backend.
 
 ## Building from source
 
