@@ -20,12 +20,12 @@
 
             <div class="input">
                 <label>{{ page.t("app.user.username") }} *</label>
-                <input type="text" name="username" id="appname"{% if let Some(u) = user %} value="{{ u.username }}"{% endif %} placeholder="{{ page.t("app.user.username") }}" class="form-control">
+                <input class="form-control" type="text" name="username" id="appname"{% if let Some(u) = user %} value="{{ u.username }}"{% endif %} placeholder="{{ page.t("app.user.username") }}">
                 <hr />
             </div>
             <div class="input">
                 <label>{{ page.t("app.user.email") }} *</label>
-                <input type="text" name="email" id="email"{% if let Some(u) = user %} value="{{ u.email }}"{% endif %} placeholder="email@test.com" class="form-control">
+                <input class="form-control" type="text" name="email" id="email"{% if let Some(u) = user %} value="{{ u.email }}"{% endif %} placeholder="email@test.com">
                 <hr />
             </div>
             <div class="input">
@@ -34,7 +34,7 @@
                     <div id="appimage">
                     {%- if let Some(avatar) = avatar %}
                     <img style="max-width: 115px" src="/storage/{{ avatar }}" />
-                    <input type="hidden" name="avatar" id="avatar" value="{{ avatar }}" class="form-control">
+                    <input class="form-control" type="hidden" name="avatar" id="avatar" value="{{ avatar }}">
                     {%- else %}
                     <img style="max-width: 115px" src="/img/heimdall-icon-small.png" />
                     {%- endif %}
