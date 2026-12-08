@@ -222,6 +222,62 @@ async fn create_item_with_uploaded_png_appears_on_dashboard() {
 }
 
 #[tokio::test]
+async fn icon_uploads_over_two_megabytes_are_accepted() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    let mut big = PNG.to_vec();
+    big.resize(3 * 1024 * 1024, 0);
+    for (uri, title) in [("/items", "Big App"), ("/tags", "Big Tag")] {
+        let res = app
+            .post_multipart(
+                uri,
+                &[
+                    Part::Text("_token", &token),
+                    Part::Text("title", title),
+                    Part::Text("url", "https://big.example.test"),
+                    Part::File("file", "big.png", &big),
+                ],
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::FOUND, "{uri}: {}", res.body);
+        let icon: String = sqlx::query_scalar("SELECT icon FROM items WHERE title = ?")
+            .bind(title)
+            .fetch_one(&app.db().await)
+            .await
+            .unwrap();
+        assert!(icon.ends_with(".png"), "{icon}");
+    }
+}
+
+#[tokio::test]
+async fn home_tag_cannot_be_changed_or_deleted() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    for (uri, form) in [
+        ("/tags/0", format!("_token={token}&_method=PUT&title=X")),
+        (
+            "/items/0",
+            format!("_token={token}&_method=PUT&title=X&url=y"),
+        ),
+        ("/tags/0", format!("_token={token}&_method=DELETE")),
+        ("/items/0", format!("_token={token}&_method=DELETE&force=1")),
+    ] {
+        assert_eq!(
+            app.post_form(uri, &form).await.status,
+            StatusCode::NOT_FOUND,
+            "{uri} {form}"
+        );
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM items WHERE id = 0 AND deleted_at IS NULL AND title = 'app.dashboard'",
+    )
+    .fetch_one(&app.db().await)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
 async fn non_image_upload_is_rejected() {
     let mut app = App::new().await;
     let token = app.csrf().await;

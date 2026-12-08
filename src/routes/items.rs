@@ -11,7 +11,7 @@ use std::time::Duration;
 use askama::Template;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -19,10 +19,10 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::auth::{self, RequireUser, Session};
-use crate::db::applications::{self, Application};
 use crate::db::items::{self, Item, ItemInput, php_bool};
+use crate::enhanced::applist::{self, ListApp};
 use crate::state::AppState;
-use crate::uploads::{self, Blocked};
+use crate::uploads::{self, Blocked, Input, Upload, read_input};
 use crate::view::{self, AddItem, AppError, Page, SortableTemplate, TileBuilder, title_color};
 
 pub fn routes() -> Router<AppState> {
@@ -56,142 +56,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/item/{id}/edit", get(api_bound))
         .route("/import", get(import))
-}
-
-// ---------------------------------------------------------------------------
-// Request input: Laravel's `$request->all()` for urlencoded, multipart and JSON
-// bodies, after TrimStrings and ConvertEmptyStringsToNull.
-// ---------------------------------------------------------------------------
-
-pub(crate) enum Upload {
-    Data(Vec<u8>),
-    TooBig,
-}
-
-#[derive(Default)]
-pub(crate) struct Input {
-    pub map: Map<String, Value>,
-    /// The `file` upload, when one was sent.
-    pub file: Option<Upload>,
-}
-
-impl Input {
-    /// `$request->input($key)` as a string (null, arrays and false give None).
-    pub fn s(&self, key: &str) -> Option<String> {
-        match self.map.get(key)? {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(true) => Some("1".into()),
-            _ => None,
-        }
-    }
-
-    pub fn has(&self, key: &str) -> bool {
-        self.map.contains_key(key)
-    }
-}
-
-pub(crate) async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
-    let ct = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let mut input = Input::default();
-    if ct.starts_with("application/json") {
-        if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
-            input.map = m;
-        }
-    } else if let Ok(boundary) = multer::parse_boundary(ct) {
-        let mut mp = multer::Multipart::with_reader(body, boundary);
-        while let Ok(Some(field)) = mp.next_field().await {
-            let name = field.name().unwrap_or("").to_string();
-            if field.file_name().is_some() {
-                let Ok(data) = field.bytes().await else {
-                    continue;
-                };
-                // An empty file input is "no file" (hasFile() is false).
-                if name == "file" && !data.is_empty() {
-                    input.file = Some(if data.len() > uploads::MAX_IMAGE {
-                        Upload::TooBig
-                    } else {
-                        Upload::Data(data.to_vec())
-                    });
-                }
-            } else if let Ok(text) = field.text().await {
-                insert_php(&mut input.map, &name, Value::String(text));
-            }
-        }
-    } else {
-        let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body).unwrap_or_default();
-        for (k, v) in pairs {
-            insert_php(&mut input.map, &k, Value::String(v));
-        }
-    }
-    for v in input.map.values_mut() {
-        normalize(v);
-    }
-    input
-}
-
-/// PHP's `a[b][]=v` form key parsing into nested arrays/objects (last value wins).
-fn insert_php(map: &mut Map<String, Value>, key: &str, val: Value) {
-    let (base, mut rest) = match key.find('[') {
-        Some(i) if i > 0 && key.ends_with(']') => (&key[..i], &key[i..]),
-        _ => (key, ""),
-    };
-    let mut path = Vec::new();
-    while let Some(s) = rest.strip_prefix('[') {
-        let Some(end) = s.find(']') else { break };
-        path.push(&s[..end]);
-        rest = &s[end + 1..];
-    }
-    set_path(
-        map.entry(base.to_string()).or_insert(Value::Null),
-        &path,
-        val,
-    );
-}
-
-fn set_path(slot: &mut Value, path: &[&str], val: Value) {
-    let Some((first, rest)) = path.split_first() else {
-        *slot = val;
-        return;
-    };
-    if first.is_empty() {
-        if !slot.is_array() {
-            *slot = Value::Array(Vec::new());
-        }
-        if let Value::Array(a) = slot {
-            a.push(Value::Null);
-            if let Some(last) = a.last_mut() {
-                set_path(last, rest, val);
-            }
-        }
-    } else {
-        if !slot.is_object() {
-            *slot = Value::Object(Map::new());
-        }
-        if let Value::Object(o) = slot {
-            set_path(o.entry(first.to_string()).or_insert(Value::Null), rest, val);
-        }
-    }
-}
-
-/// TrimStrings + ConvertEmptyStringsToNull, recursively.
-fn normalize(v: &mut Value) {
-    match v {
-        Value::String(s) => {
-            let t = s.trim();
-            *v = if t.is_empty() {
-                Value::Null
-            } else {
-                Value::String(t.to_string())
-            };
-        }
-        Value::Array(a) => a.iter_mut().for_each(normalize),
-        Value::Object(o) => o.values_mut().for_each(normalize),
-        _ => {}
-    }
+        .layer(DefaultBodyLimit::max(uploads::MAX_BODY))
 }
 
 /// PHP `json_encode` with default flags: escaped slashes and `\uXXXX` for non-ASCII.
@@ -270,7 +135,7 @@ pub(crate) fn validate_file<'a>(
     allow_svg: bool,
     errors: &mut Errors,
 ) -> Option<(&'a [u8], &'static str)> {
-    match &input.file {
+    match input.file("file") {
         None => None,
         Some(Upload::TooBig) => {
             errors.push(("file", "The file failed to upload.".into()));
@@ -333,12 +198,6 @@ pub(crate) fn fill(input: &Input, mut it: ItemInput) -> ItemInput {
     it
 }
 
-/// `Application::classFromName`
-fn class_from_name(name: &str) -> String {
-    let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
-    format!("App\\SupportedApps\\{n}\\{n}")
-}
-
 /// Item::checkConfig: PHP `empty()` config is null.
 fn check_config(v: Option<&Value>) -> Option<Value> {
     match v? {
@@ -355,7 +214,7 @@ fn check_config(v: Option<&Value>) -> Option<Value> {
 async fn download_icon(
     state: &AppState,
     url: &str,
-    app: Option<&Application>,
+    app: Option<&ListApp>,
 ) -> anyhow::Result<Result<String, String>> {
     let base = url.rsplit('/').next().unwrap_or("");
     let Some((_, ext)) = base.rsplit_once('.') else {
@@ -449,7 +308,7 @@ async fn store_logic(
     }
     let appid = input.s("appid");
     let application = match appid.as_deref() {
-        Some(a) if a != "null" => applications::find_by_appid(&state.db, a).await?,
+        Some(a) if a != "null" => applist::single(state, a).await?,
         _ => None,
     };
 
@@ -482,7 +341,7 @@ async fn store_logic(
     }
     it.description = config.map(|c| php_json(&c));
     it.class = match (appid.as_deref(), &application) {
-        (Some(a), Some(app)) if a != "null" => Some(class_from_name(&app.name)),
+        (Some(a), Some(app)) if a != "null" => app.class.clone(),
         _ => None,
     };
 
@@ -634,8 +493,7 @@ async fn form_page(
         },
     )
     .await?;
-    let mut apps = applications::all(&state.db).await?;
-    apps.sort_by_key(|a| a.name.to_lowercase());
+    let apps = applist::all(state).await?;
     let mut appid = item.as_ref().and_then(|i| i.appid.clone());
     if let Some(i) = item
         .as_ref()
@@ -804,7 +662,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(item) = items::find(&state.db, user.id, id).await? else {
+    let Some(item) = find_editable(&state, user.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let input = read_input(&headers, &body).await;
@@ -823,6 +681,19 @@ pub(crate) async fn flash(state: &AppState, session: &Session, key: &str) -> any
     Ok(())
 }
 
+/// An item or tag the user may change: never the dashboard tag (id 0), which the
+/// whole app relies on.
+pub(crate) async fn find_editable(
+    state: &AppState,
+    user_id: i64,
+    id: i64,
+) -> sqlx::Result<Option<Item>> {
+    if id == items::DASHBOARD_TAG {
+        return Ok(None);
+    }
+    items::find(&state.db, user_id, id).await
+}
+
 /// `destroy`: soft delete, or permanent with a truthy `force`.
 pub(crate) async fn delete_item(
     state: &AppState,
@@ -833,6 +704,9 @@ pub(crate) async fn delete_item(
     body: &[u8],
     back_to: &str,
 ) -> Result<Response, AppError> {
+    if id == items::DASHBOARD_TAG {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
     let input = read_input(headers, body).await;
     if input.map.get("force").is_some_and(php_bool) {
         if items::find_with_trashed(&state.db, user_id, id)
@@ -1071,20 +945,12 @@ fn php_urlencode(s: &str) -> String {
         .collect()
 }
 
-fn htmlspecialchars(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#039;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 fn provider(state: &AppState, key: Option<&str>) -> Option<crate::search::Provider> {
     let key = key?;
     crate::search::providers(state)
-        .into_iter()
+        .iter()
         .find(|(k, _)| k == key)
-        .map(|(_, p)| p)
+        .map(|(_, p)| p.clone())
 }
 
 async fn search(
@@ -1095,7 +961,7 @@ async fn search(
         return (StatusCode::NOT_FOUND, "Invalid provider").into_response();
     };
     // Heimdall HTML-escapes the query before URL-encoding it; kept for parity.
-    let query = htmlspecialchars(q.get("q").map(String::as_str).unwrap_or(""));
+    let query = view::esc(q.get("q").map(String::as_str).unwrap_or(""));
     let base = p.url.clone().unwrap_or_else(|| "/".into());
     if query.trim().is_empty() {
         return view::redirect(&base);
@@ -1183,10 +1049,10 @@ async fn autocomplete(
     let Ok(res) = res.and_then(|r| r.error_for_status()) else {
         return empty();
     };
-    let Ok(body) = res.text().await else {
+    let Some(body) = uploads::read_capped(res, 1024 * 1024).await else {
         return empty();
     };
-    axum::Json(parse_suggestions(&body, &p.id)).into_response()
+    axum::Json(parse_suggestions(&String::from_utf8_lossy(&body), &p.id)).into_response()
 }
 
 /// SearchController::parseAutocompleteResponse
@@ -1262,7 +1128,10 @@ async fn api_index(
             title: a.title,
             colour: a.colour,
             url: a.url,
-            description: a.description,
+            description: a
+                .description
+                .as_deref()
+                .map(crate::enhanced::strip_password),
             appid: a.appid,
             appdescription: a.appdescription,
             pinned: a.pinned as i64,
@@ -1407,21 +1276,6 @@ pub(crate) fn str_slug(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn php_form_keys() {
-        let mut m = Map::new();
-        insert_php(&mut m, "config[enabled]", "0".into());
-        insert_php(&mut m, "config[apikey]", "k".into());
-        insert_php(&mut m, "config[enabled]", "1".into());
-        insert_php(&mut m, "tags[]", "0".into());
-        insert_php(&mut m, "tags[]", "3".into());
-        insert_php(&mut m, "title", "x".into());
-        assert_eq!(
-            Value::Object(m).to_string(),
-            r#"{"config":{"enabled":"1","apikey":"k"},"tags":["0","3"],"title":"x"}"#
-        );
-    }
 
     #[test]
     fn php_json_escapes_like_php() {
