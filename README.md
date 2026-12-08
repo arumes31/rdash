@@ -121,6 +121,8 @@ if you want to undo changes made while rdash ran) and start it again.
 | `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
 | `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (enhanced-app stats always may). While `false`, those fetches connect directly to the checked address and ignore `HTTP(S)_PROXY` |
 | `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client for the login throttle. Unset: the peer address is used |
+| `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`). With the API key below, tiles show each app's availability |
+| `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled in ruptime). Only sent to ruptime, never to the browser |
 
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
 as in Heimdall.
@@ -148,6 +150,17 @@ Heimdall downloads PHP classes for live tile stats; rdash implements them native
 
 Every other application still works as a normal tile (icon, colour, link). Item configuration
 is stored in the same format as Heimdall's, so switching back keeps it.
+
+## Availability from ruptime
+
+With `RDASH_RUPTIME_URL` and `RDASH_RUPTIME_API_KEY` set, every tile whose app is monitored in
+ruptime shows a status dot (green up, red down and pulsing, amber pending, blue maintenance) and
+its 24-hour uptime; hover the tile for the response time and the monitor's name. rdash asks ruptime's
+`GET /api/uptime` at most every 30 seconds and matches monitors to tiles by the host of the tile
+URL (a same-named monitor first when several check that host), otherwise by name. Paused
+monitors are ignored. Without the variables nothing changes. The endpoint needs a ruptime that
+includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19) (the `{ok, uptime}` response for
+API keys); older versions leave every indicator blank.
 
 ## Not supported
 

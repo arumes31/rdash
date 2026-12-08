@@ -390,6 +390,8 @@ pub struct DashTemplate {
     pub has_apps: bool,
     pub no_apps: String,
     pub sortable: SortableTemplate,
+    /// ruptime is configured: tiles show availability from `/uptime.json`.
+    pub uptime: bool,
 }
 
 #[derive(Template)]

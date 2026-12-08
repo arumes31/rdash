@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(dash))
         .route("/health", get(health))
+        .route("/uptime.json", get(crate::uptime::uptime_json))
 }
 
 async fn dash(
@@ -107,6 +108,7 @@ async fn dash(
         search_form,
         no_apps,
         sortable,
+        uptime: crate::uptime::configured().is_some(),
         page,
     };
     Ok(view::render(&tpl))

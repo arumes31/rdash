@@ -8,6 +8,7 @@ pub mod routes;
 pub mod search;
 pub mod state;
 pub mod uploads;
+pub mod uptime;
 pub mod view;
 
 use std::path::Path;
