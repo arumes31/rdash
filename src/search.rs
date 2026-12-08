@@ -45,7 +45,7 @@ fn parse(text: &str) -> Result<Vec<(String, Provider)>, serde_yaml_ng::Error> {
         .collect()
 }
 
-fn esc(s: &str) -> String {
+pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

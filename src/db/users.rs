@@ -85,3 +85,62 @@ pub async fn default_user(pool: &SqlitePool) -> sqlx::Result<Option<User>> {
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(bcrypt::hash_with_result(password, 10)?.format_for_version(bcrypt::Version::TwoY))
 }
+
+/// Fields UserController writes. `password`/`avatar` None keeps the stored value.
+pub struct UserInput<'a> {
+    pub username: &'a str,
+    pub email: &'a str,
+    pub password: Option<String>,
+    pub avatar: Option<String>,
+    pub autologin: Option<String>,
+    pub public_front: bool,
+}
+
+pub async fn insert(pool: &SqlitePool, u: &UserInput<'_>) -> sqlx::Result<i64> {
+    let res = sqlx::query(
+        "INSERT INTO users (username, email, password, avatar, autologin, public_front, \
+         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))",
+    )
+    .bind(u.username)
+    .bind(u.email)
+    .bind(&u.password)
+    .bind(&u.avatar)
+    .bind(&u.autologin)
+    .bind(u.public_front)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+pub async fn update(pool: &SqlitePool, id: i64, u: &UserInput<'_>) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE users SET username = ?, email = ?, password = COALESCE(?, password), \
+         avatar = COALESCE(?, avatar), autologin = ?, public_front = ?, \
+         updated_at = datetime('now') WHERE id = ?",
+    )
+    .bind(u.username)
+    .bind(u.email)
+    .bind(&u.password)
+    .bind(&u.avatar)
+    .bind(&u.autologin)
+    .bind(u.public_front)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// UserController::destroy: hard-deletes the user's own items (item_tag and
+/// setting_user rows cascade), then the user.
+pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM items WHERE user_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}

@@ -1,0 +1,41 @@
+{% extends "layouts/app.html" %}
+
+{% block content %}
+
+    <form method="POST" action="/settings/edit/{{ id }}" enctype="multipart/form-data"><input type="hidden" name="_method" id="_method" value="PATCH"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
+<section class="module-container">
+
+        <header>
+            <div class="section-title">
+                {{ page.t(label) }}
+                {%- if is_image %}
+                <a class="settinglink" target="_blank" rel="nofollow noreferer" href="https://github.com/linuxserver/Heimdall?tab=readme-ov-file#new-background-image-not-being-set">({{ max_upload }})</a>
+                {%- endif %}
+
+            </div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/settings" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </header>
+        <div class="create">
+            <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+
+            <div class="input">
+                    {{ edit_value|safe }}
+            </div>
+
+
+        </div>
+        <footer>
+            <div class="section-title">&nbsp;</div>
+            <div class="module-actions">
+                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <a href="/settings" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
+            </div>
+        </footer>
+
+</section>
+    </form>
+
+{% endblock %}
