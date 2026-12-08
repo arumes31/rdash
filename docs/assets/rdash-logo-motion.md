@@ -53,8 +53,22 @@ since nothing depends on the motion.
 
 ## Regenerating
 
-The PNG and GIF come from the animated-readme-logo skill's exporter (rsvg-convert + FFmpeg),
-run in a container so nothing is installed on the host:
+The PNG and GIF come from the exporter of the `animated-readme-logo` skill (Apache-2.0,
+<https://github.com/stark-ai-de/agent-skills>, directory
+`plugins/stark-ai-developer/skills/animated-readme-logo`; this asset was built with its
+v0.5.4). It needs only Node 22, `rsvg-convert` and FFmpeg, which the container below installs,
+so nothing is installed on the host. Get the skill first:
+
+```sh
+git clone --depth 1 https://github.com/stark-ai-de/agent-skills /tmp/agent-skills
+# <skill> below = /tmp/agent-skills/plugins/stark-ai-developer/skills
+```
+
+The hero PNG fallback (`rdash-hero-dark.png`) is a 2x headless-Chrome render of the static
+(reduced-motion) hero SVG: `chrome --headless=new --force-prefers-reduced-motion
+--force-device-scale-factor=2 --window-size=1200,380 --screenshot=rdash-hero-dark.png rdash-hero-dark.svg`.
+
+Then:
 
 ```sh
 docker run --rm -v "$PWD:/src:ro" -v "<skill>/animated-readme-logo:/skill:ro" -v "$PWD/out:/out" \

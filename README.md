@@ -1,10 +1,10 @@
-<p align="center">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=1">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=1">
-    <img src="docs/assets/rdash-hero-dark.svg?v=1" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to a grid of Heimdall-style app tiles">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=1">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=1">
+    <img src="docs/assets/rdash-hero-dark.png?v=1" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to a grid of Heimdall-style app tiles">
   </picture>
-</p>
+</h1>
 
 <p align="center">
   <a href="https://github.com/arumes31/rdash/actions/workflows/ci.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
