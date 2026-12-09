@@ -82,7 +82,8 @@ async fn dash(
         },
         treat_tags_as,
     };
-    let taglist = taglist
+    // The honeycomb has no tag filter, so the tag bar would do nothing.
+    let taglist = if hive.is_some() { vec![] } else { taglist }
         .iter()
         .map(|t| TagEntry {
             title: t.display_title(&page.lang),

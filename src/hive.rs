@@ -47,7 +47,7 @@ pub async fn tags(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<(i64, Str
 }
 
 /// The page's JSON island: categories in tag order (only those in use, `Other` last) and the apps.
-/// `</` is escaped so the JSON cannot close the surrounding `<script>`.
+/// Every `<` is escaped (`<`), so the JSON cannot close or confuse the surrounding `<script>`.
 pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)]) -> String {
     let order: HashMap<i64, usize> = tags
         .iter()
@@ -94,7 +94,7 @@ pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)]) -> Strin
         .collect();
     serde_json::to_string(&Hive { cats, apps })
         .unwrap_or_else(|_| "{\"cats\":[],\"apps\":[]}".into())
-        .replace("</", "<\\/")
+        .replace('<', "\\u003C")
 }
 
 #[cfg(test)]
@@ -142,7 +142,8 @@ mod tests {
         };
         let apps = [item(1, "Vault</script>"), item(2, "Plex"), item(3, "Loose")];
         let out = json(&apps, &tiles, &tags);
-        let v: serde_json::Value = serde_json::from_str(&out.replace("<\\/", "</")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["apps"][0]["title"], "Vault</script>");
         assert_eq!(v["cats"], serde_json::json!(["Media", "Security", "Other"]));
         let cats: Vec<i64> = v["apps"]
             .as_array()
@@ -151,6 +152,6 @@ mod tests {
             .map(|a| a["cat"].as_i64().unwrap())
             .collect();
         assert_eq!(cats, [1, 0, 2]);
-        assert!(!out.contains("</script>"));
+        assert!(!out.contains('<'));
     }
 }
