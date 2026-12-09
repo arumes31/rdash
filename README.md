@@ -163,10 +163,11 @@ With `RDASH_LAYOUT=hive` the dashboard shows the pinned apps as one honeycomb in
   red, network teal, monitoring lime, backup amber …).
 - A thin outline marks each category, lightning arcs along the seams where two categories meet, and two
   lightning dragons fly along every category border, taking the colour of the category they pass.
-- The dot on each hex is the app's ruptime status (see below). Hover or focus a hex to open it sideways:
+- A pulsing red dot marks an app that ruptime reports down (see below); other apps show no dot. Hover or focus a hex to open it sideways:
   status, 24-hour uptime ring, response time and the live stats of enhanced apps (Tautulli streams and so on).
 - Animations stop when the system asks for reduced motion. Reordering and the pin list stay on the classic
-  layout; manage apps under *Items* and categories under *Tags*.
+  layout; manage apps under *Items* and categories under *Tags*. The page behind the honeycomb is plain
+  black, whatever background image is set, with a clock and the date in the top left corner.
 
 ## Availability from ruptime
 

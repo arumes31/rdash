@@ -137,6 +137,14 @@
     return s;
   }
 
+  // Hex ring (outer hex minus the hex inset by 3px) as a clip path, for a box w x h with corner width hw.
+  function rimPath(w, h, hw) {
+    function hex(x, y, ww, hh, k) {
+      return 'M' + [[x + k, y], [x + ww - k, y], [x + ww, y + hh / 4], [x + ww, y + hh * 3 / 4], [x + ww - k, y + hh], [x + k, y + hh], [x, y + hh * 3 / 4], [x, y + hh / 4]]
+        .map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L') + ' Z';
+    }
+    return 'path(evenodd, "' + hex(0, 0, w, h, hw) + ' ' + hex(3, 3, w - 6, h - 6, hw - 3) + '")';
+  }
   var cells = {};
   function detail(a) {
     var c = cells[a.id];
@@ -153,7 +161,8 @@
       c.link.title = a.title + ' · ' + t.textContent + ' · ruptime: ' + s.monitor;
     } else {
       var u = document.createElement('span');
-      u.textContent = root.dataset.uptime === 'true' ? 'not monitored' : 'open';
+      var host = ''; try { host = new URL(a.link, location.href).host; } catch (e) {}
+      u.textContent = root.dataset.uptime === 'true' ? 'not monitored' : host;
       c.info.appendChild(u);
       c.link.title = a.title;
     }
@@ -172,7 +181,8 @@
     stage.style.width = SW + 'px'; stage.style.height = SH + 'px';
     var glow = el('div', { class: 'rdh-glow' }, stage);
     glow.style.background = cats.slice(0, 3).map(function (c, i) {
-      return 'radial-gradient(' + ['38% 55% at 16% 28%', '34% 50% at 84% 72%', '30% 45% at 55% 12%'][i] + ', ' + rgba(c.col, 0.22) + ', transparent 70%)';
+      // Sized to fade out well inside the box, so no hard edge shows on the plain page.
+      return 'radial-gradient(' + ['24% 28% at 26% 40%', '22% 28% at 74% 60%', '20% 26% at 50% 36%'][i] + ', ' + rgba(c.col, 0.3) + ', transparent)';
     }).join(', ') || 'none';
     // Serpentine fill keeps every category one connected region.
     var at = [];
@@ -188,9 +198,13 @@
       cell.style.cssText = 'left:' + ((ri % 2 ? W / 2 : 0) + ci * W) + 'px;top:' + ri * 3 * Q + 'px;width:' + W + 'px;height:' + H + 'px;--ew:' + EW + 'px;--hw:' + W / 2 + 'px;--hw2:' + (W / 2 - 3) + 'px';
       var link = el('a', { class: 'rdh-i', href: a.link, target: a.target || null, rel: a.target ? 'noopener noreferrer' : null }, cell);
       link.style.width = W + 'px';
-      link.style.background = 'linear-gradient(160deg, ' + mix(col, '#ffffff') + ', ' + col + ' 55%, ' + mix(col, '#000000') + ')';
+      // The rim is only a ring, so the glass stays see-through instead of sitting on a solid hex.
+      var rim = el('span', { class: 'rdh-rim' }, link);
+      rim.style.background = 'linear-gradient(160deg, ' + mix(col, '#ffffff') + ', ' + col + ' 55%, ' + mix(col, '#000000') + ')';
+      cell.style.setProperty('--ring', rimPath(W, H, W / 2));
+      cell.style.setProperty('--ringe', rimPath(EW, H, W / 2));
       var glass = el('div', { class: 'rdh-g' }, link);
-      glass.style.background = 'linear-gradient(155deg, rgba(255,255,255,0.34), rgba(255,255,255,0.06) 40%, rgba(255,255,255,0) 58%), linear-gradient(160deg, ' + rgba(col, 0.88) + ', ' + rgba(col, 0.5) + ')';
+      glass.style.background = 'linear-gradient(155deg, rgba(255,255,255,0.34), rgba(255,255,255,0.06) 40%, rgba(255,255,255,0) 58%), linear-gradient(160deg, ' + rgba(col, 0.62) + ', ' + rgba(col, 0.26) + ')';
       var ico = el('div', { class: 'rdh-ico' }, glass);
       ico.style.width = (W - 6) + 'px';
       var plate = el('span', { class: 'rdh-plate' }, ico);
@@ -280,6 +294,17 @@
   stats();
   setInterval(poll, 30000);
   setInterval(stats, 30000);
+  // Clock in the top left corner, in the browser's locale.
+  var clock = document.createElement('div'), tm = document.createElement('b'), dt = document.createElement('span');
+  clock.className = 'rdh-clock'; clock.setAttribute('aria-hidden', 'true');
+  clock.appendChild(tm); clock.appendChild(dt); document.body.insertBefore(clock, document.body.firstChild);
+  function tick() {
+    var d = new Date();
+    tm.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    dt.textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  }
+  tick();
+  setInterval(tick, 1000);
   var rt;
   window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (Math.abs(root.clientWidth - built) > 40) build(); }, 250); });
 })();
