@@ -297,7 +297,7 @@
   // Clock in the top left corner, in the browser's locale.
   var clock = document.createElement('div'), tm = document.createElement('b'), dt = document.createElement('span');
   clock.className = 'rdh-clock'; clock.setAttribute('aria-hidden', 'true');
-  clock.appendChild(tm); clock.appendChild(dt); document.body.appendChild(clock);
+  clock.appendChild(tm); clock.appendChild(dt); document.body.insertBefore(clock, document.body.firstChild);
   function tick() {
     var d = new Date();
     tm.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

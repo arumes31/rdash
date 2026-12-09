@@ -1,15 +1,15 @@
 /* Honeycomb dashboard (RDASH_LAYOUT=hive): Twin dragons · Uptime rings · Mono. Drawn by hive.js. */
 /* Plain page behind the honeycomb; !important beats the inline background-image of the settings. */
-#app:has(.rd-hive) { background: #0b0b0b !important; }
+#app:has(.rd-hive) { background: #0b0b0b !important; overflow-x: clip; }
 .rd-hive {
   --rdh-bg: #111111; --rdh-fg: #f2f2f2; --rdh-muted: #a0a0a0; --rdh-line: #2c2c2c;
-  position: relative; box-sizing: border-box; width: min(100%, 1500px); margin: 10px auto 70px; padding: 26px 18px 18px;
+  position: relative; box-sizing: border-box; width: min(100%, 1500px); margin: 100px auto 70px; padding: 26px 18px 18px;
   color: var(--rdh-fg);
   font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   display: flex; flex-direction: column; align-items: center; gap: 16px;
 }
 .rdh-stage { position: relative; }
-.rdh-glow { position: absolute; inset: -160px -240px; pointer-events: none; }
+.rdh-glow { position: absolute; inset: -60px -240px; pointer-events: none; }
 .rdh-c { position: absolute; z-index: 1; }
 .rdh-c:hover, .rdh-c:focus-within { z-index: 30; }
 .rdh-i {
@@ -54,12 +54,12 @@
 @keyframes rdhArc { 0%, 12%, 100% { opacity: 0.3; } 2% { opacity: 1; } 4% { opacity: 0.45; } 6% { opacity: 1; } }
 @keyframes rdhPulse { 0%, 100% { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 0 rgba(239, 68, 68, 0.6); } 50% { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 6px rgba(239, 68, 68, 0); } }
 @media (prefers-reduced-motion: reduce) {
-  .rdh-i, .rdh-d { transition: none; }
+  .rdh-i, .rdh-d, .rdh-rim { transition: none; }
   .rdh-zap, .rdh-dot.down { animation: none; }
 }
 
 .rdh-clock {
-  position: fixed; top: 22px; left: 28px; z-index: 40; pointer-events: none; display: flex; flex-direction: column; gap: 4px;
+  position: absolute; top: 22px; left: 28px; z-index: 5; pointer-events: none; display: flex; flex-direction: column; gap: 4px;
   color: #f2f2f2; font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 .rdh-clock b {
@@ -67,4 +67,4 @@
   background: linear-gradient(180deg, #ffffff, rgba(255, 255, 255, 0.55)); -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .rdh-clock span { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #a0a0a0; }
-@media (max-width: 700px) { .rdh-clock { position: static; margin: 14px 18px 0; } .rdh-clock b { font-size: 34px; } }
+@media (max-width: 700px) { .rdh-clock { top: 14px; left: 18px; } .rdh-clock b { font-size: 34px; } }
