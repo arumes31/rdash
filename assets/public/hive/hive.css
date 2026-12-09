@@ -1,0 +1,55 @@
+/* Honeycomb dashboard (RDASH_LAYOUT=hive): Twin dragons · Uptime rings · Mono. Drawn by hive.js. */
+.rd-hive {
+  --rdh-bg: #111111; --rdh-fg: #f2f2f2; --rdh-muted: #a0a0a0; --rdh-line: #2c2c2c;
+  position: relative; box-sizing: border-box; width: min(100%, 1500px); margin: 10px auto 70px; padding: 26px 18px 18px;
+  border-radius: 6px; background: rgba(17, 17, 17, 0.88); color: var(--rdh-fg);
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  display: flex; flex-direction: column; align-items: center; gap: 16px;
+}
+.rdh-stage { position: relative; }
+.rdh-glow { position: absolute; inset: -30px; pointer-events: none; border-radius: 20px; }
+.rdh-c { position: absolute; z-index: 1; }
+.rdh-c:hover, .rdh-c:focus-within { z-index: 30; }
+.rdh-i {
+  position: absolute; top: 0; height: 100%; box-sizing: border-box; padding: 3px; display: block; text-decoration: none; color: #fff;
+  clip-path: polygon(var(--hw) 0, calc(100% - var(--hw)) 0, 100% 25%, 100% 75%, calc(100% - var(--hw)) 100%, var(--hw) 100%, 0 75%, 0 25%);
+  transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rdh-c.l .rdh-i { left: 0; }
+.rdh-c.r .rdh-i { right: 0; }
+.rdh-c:hover .rdh-i, .rdh-c:focus-within .rdh-i { width: var(--ew) !important; }
+.rdh-g {
+  position: relative; width: 100%; height: 100%; display: flex; align-items: center; overflow: hidden;
+  clip-path: polygon(var(--hw2) 0, calc(100% - var(--hw2)) 0, 100% 25%, 100% 75%, calc(100% - var(--hw2)) 100%, var(--hw2) 100%, 0 75%, 0 25%);
+  backdrop-filter: blur(4px) saturate(1.6);
+  box-shadow: inset 0 3px 2px rgba(255, 255, 255, 0.5), inset 0 -5px 9px rgba(0, 0, 0, 0.3);
+}
+.rdh-c.r .rdh-g { flex-direction: row-reverse; }
+.rdh-g::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 46%; background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0)); pointer-events: none; }
+.rdh-ico { position: relative; flex: none; height: 100%; display: flex; align-items: center; justify-content: center; }
+.rdh-plate { width: 52%; aspect-ratio: 1; border-radius: 22%; background: rgba(242, 242, 242, 0.92); display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+.rdh-plate img { width: 78%; height: 78%; object-fit: contain; }
+.rdh-plate b { font-size: 1.1em; color: #111; }
+.rdh-dot { position: absolute; top: 11%; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #6b7280; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85); }
+.rdh-dot.up { background: #22c55e; } .rdh-dot.pending { background: #f59e0b; } .rdh-dot.maintenance { background: #3b82f6; }
+.rdh-dot.down { background: #ef4444; animation: rdhPulse 2.6s ease-in-out infinite; }
+.rdh-d { flex: 1; min-width: 0; padding: 0 22px; display: flex; flex-direction: column; gap: 4px; opacity: 0; transition: opacity 0.25s 0.12s; font-size: 12px; line-height: 1.25; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45); }
+.rdh-c:hover .rdh-d, .rdh-c:focus-within .rdh-d { opacity: 1; }
+.rdh-d strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rdh-row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.rdh-ring { flex: none; }
+.rdh-live { font-size: 11px; opacity: 0.95; white-space: nowrap; overflow: hidden; }
+.rdh-live ul { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.rdh-live li { display: flex; flex-direction: column; }
+.rdh-fx { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; z-index: 25; }
+.rdh-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; font-size: 12px; }
+.rdh-legend span { display: flex; align-items: center; gap: 6px; }
+.rdh-legend i { width: 11px; height: 13px; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+.rdh-legend em { font-style: normal; color: var(--rdh-muted); }
+.rdh-zap { opacity: 0.3; animation: rdhArc 6s linear infinite; }
+@keyframes rdhArc { 0%, 12%, 100% { opacity: 0.3; } 2% { opacity: 1; } 4% { opacity: 0.45; } 6% { opacity: 1; } }
+@keyframes rdhPulse { 0%, 100% { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 0 rgba(239, 68, 68, 0.6); } 50% { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 6px rgba(239, 68, 68, 0); } }
+@media (prefers-reduced-motion: reduce) {
+  .rdh-i, .rdh-d { transition: none; }
+  .rdh-zap, .rdh-dot.down { animation: none; }
+}

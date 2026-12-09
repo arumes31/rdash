@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod enhanced;
+pub mod hive;
 pub mod i18n;
 pub mod routes;
 pub mod search;

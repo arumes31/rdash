@@ -392,6 +392,8 @@ pub struct DashTemplate {
     pub sortable: SortableTemplate,
     /// ruptime is configured: tiles show availability from `/uptime.json`.
     pub uptime: bool,
+    /// Honeycomb layout: the JSON island for `hive.js` instead of the tiles.
+    pub hive: Option<String>,
 }
 
 #[derive(Template)]
