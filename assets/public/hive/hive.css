@@ -57,3 +57,14 @@
   .rdh-i, .rdh-d { transition: none; }
   .rdh-zap, .rdh-dot.down { animation: none; }
 }
+
+.rdh-clock {
+  position: fixed; top: 22px; left: 28px; z-index: 40; pointer-events: none; display: flex; flex-direction: column; gap: 4px;
+  color: #f2f2f2; font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+.rdh-clock b {
+  font-size: 46px; font-weight: 300; letter-spacing: 0.04em; line-height: 1; font-variant-numeric: tabular-nums;
+  background: linear-gradient(180deg, #ffffff, rgba(255, 255, 255, 0.55)); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.rdh-clock span { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #a0a0a0; }
+@media (max-width: 700px) { .rdh-clock { position: static; margin: 14px 18px 0; } .rdh-clock b { font-size: 34px; } }

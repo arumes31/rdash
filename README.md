@@ -167,7 +167,7 @@ With `RDASH_LAYOUT=hive` the dashboard shows the pinned apps as one honeycomb in
   status, 24-hour uptime ring, response time and the live stats of enhanced apps (Tautulli streams and so on).
 - Animations stop when the system asks for reduced motion. Reordering and the pin list stay on the classic
   layout; manage apps under *Items* and categories under *Tags*. The page behind the honeycomb is plain
-  black, whatever background image is set.
+  black, whatever background image is set, with a clock and the date in the top left corner.
 
 ## Availability from ruptime
 

@@ -294,6 +294,17 @@
   stats();
   setInterval(poll, 30000);
   setInterval(stats, 30000);
+  // Clock in the top left corner, in the browser's locale.
+  var clock = document.createElement('div'), tm = document.createElement('b'), dt = document.createElement('span');
+  clock.className = 'rdh-clock'; clock.setAttribute('aria-hidden', 'true');
+  clock.appendChild(tm); clock.appendChild(dt); document.body.appendChild(clock);
+  function tick() {
+    var d = new Date();
+    tm.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    dt.textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  }
+  tick();
+  setInterval(tick, 1000);
   var rt;
   window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (Math.abs(root.clientWidth - built) > 40) build(); }, 250); });
 })();
