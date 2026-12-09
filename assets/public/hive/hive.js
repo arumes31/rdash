@@ -1,7 +1,7 @@
-// Honeycomb dashboard (RDASH_LAYOUT=hive): Twin dragons · Uptime rings · Mono.
+// Honeycomb dashboard (RDASH_LAYOUT=hive): lightning dragon · Uptime rings · Mono.
 // One honeycomb of the pinned apps; each category is a connected region (serpentine fill) filled with its colour.
-// The rim of each region is outlined, lightning arcs where two categories meet, and two lightning dragons fly
-// along every category border, taking the colour of the category they pass. Hovering a hex opens it sideways
+// The rim of each region is outlined, lightning arcs where two categories meet, and a lightning dragon flies
+// along every category border, taking the colour of the category it passes. Hovering a hex opens it sideways
 // with status, uptime and live stats. Status comes from /uptime.json (ruptime), live stats from /get_stats/<id>.
 (function () {
   'use strict';
@@ -152,6 +152,8 @@
     var s = status[a.id];
     c.dot.className = 'rdh-dot' + (s ? ' ' + s.status : '');
     c.info.textContent = '';
+    c.up.setAttribute('stroke-dasharray', s ? Math.max(0, Math.min(1, s.uptime)) * 100 + ' 100' : '0 100');
+    c.up.setAttribute('class', s ? s.status : '');
     if (s) {
       var pct = Math.floor(s.uptime * 1000) / 10;
       c.info.appendChild(ring(Math.max(0, Math.min(1, s.uptime))));
@@ -215,12 +217,19 @@
       el('strong', {}, d).textContent = a.title;
       var info = el('div', { class: 'rdh-row' }, d);
       var lv = el('div', { class: 'rdh-live' }, d);
-      cells[a.id] = { link: link, dot: dot, info: info, live: lv };
+      // Uptime ring: the hex outline fills clockwise from the top with the 24h uptime.
+      var up = el('svg', { class: 'rdh-up', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H }, cell, true);
+      var upl = el('polygon', { points: [[W / 2, 1.5], [W - 1.5, H / 4], [W - 1.5, H * 3 / 4], [W / 2, H - 1.5], [1.5, H * 3 / 4], [1.5, H / 4]].join(' '),
+        pathLength: 100, 'stroke-dasharray': '0 100' }, up, true);
+      cells[a.id] = { link: link, dot: dot, info: info, live: lv, up: upl };
       detail(a);
     });
 
-    var svg = el('svg', { class: 'rdh-fx', width: SW, height: SH, viewBox: '0 0 ' + SW + ' ' + SH, 'aria-hidden': 'true' }, stage, true);
-    var f = el('filter', { id: 'rdh-glow', x: '-50%', y: '-50%', width: '200%', height: '200%' }, el('defs', {}, svg, true), true);
+    // Margin M around the board and a filter region in board coordinates, so the dragon is never cut at the edge.
+    var M = Math.round(W * 0.6);
+    var svg = el('svg', { class: 'rdh-fx', width: SW + 2 * M, height: SH + 2 * M, viewBox: [-M, -M, SW + 2 * M, SH + 2 * M].join(' '), 'aria-hidden': 'true' }, stage, true);
+    svg.style.left = svg.style.top = -M + 'px';
+    var f = el('filter', { id: 'rdh-glow', filterUnits: 'userSpaceOnUse', x: -M, y: -M, width: SW + 2 * M, height: SH + 2 * M }, el('defs', {}, svg, true), true);
     el('feGaussianBlur', { stdDeviation: (W / 40).toFixed(1), result: 'b' }, f, true);
     var fm = el('feMerge', {}, f, true);
     el('feMergeNode', { in: 'b' }, fm, true); el('feMergeNode', { in: 'b' }, fm, true); el('feMergeNode', { in: 'SourceGraphic' }, fm, true);
@@ -255,7 +264,6 @@
     if (MOTION && regions.some(function (r) { return r.loops.length; })) {
       var T = tour(regions), k = W / 62;
       dragon(svg, T, k, false, 0);
-      dragon(svg, T, k, true, 0.37);
     }
 
     var legend = el('div', { class: 'rdh-legend' }, root);

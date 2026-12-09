@@ -161,9 +161,10 @@ With `RDASH_LAYOUT=hive` the dashboard shows the pinned apps as one honeycomb in
 - Each app belongs to the category of its first tag (in tag order); apps without a tag go to *Other*. Every
   category is one connected region of the honeycomb, in a colour that fits its name (media purple, security
   red, network teal, monitoring lime, backup amber …).
-- A thin outline marks each category, lightning arcs along the seams where two categories meet, and two
-  lightning dragons fly along every category border, taking the colour of the category they pass.
-- A pulsing red dot marks an app that ruptime reports down (see below); other apps show no dot. Hover or focus a hex to open it sideways:
+- A thin outline marks each category, lightning arcs along the seams where two categories meet, and a
+  lightning dragon flies along every category border, taking the colour of the category it passes.
+- A pulsing red dot marks an app that ruptime reports down (see below); other apps show no dot. Each hex's outline fills
+  clockwise with its 24-hour uptime, like a progress ring. Hover or focus a hex to open it sideways:
   status, 24-hour uptime ring, response time and the live stats of enhanced apps (Tautulli streams and so on).
 - Animations stop when the system asks for reduced motion. Reordering and the pin list stay on the classic
   layout; manage apps under *Items* and categories under *Tags*. The page behind the honeycomb is plain
