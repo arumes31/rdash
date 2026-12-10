@@ -359,7 +359,7 @@ async fn update_with_tags() {
         .post_form(
             "/items/10",
             &format!(
-                "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+                "_token={token}&_method=PATCH&title=New+Title&url=https://example.test&pinned=0\
                  &tags[]=0&tags[]={tag_id}&tags[]=999&config[enabled]=1&config[password]="
             ),
         )
@@ -385,7 +385,7 @@ async fn update_with_tags() {
     app.post_form(
         "/items/10",
         &format!(
-            "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+            "_token={token}&_method=PATCH&title=New+Title&url=https://example.test&pinned=0\
              &tags[]=0&tags[]={tag_id}&config[enabled]=1&config[password]=*****"
         ),
     )
@@ -395,6 +395,20 @@ async fn update_with_tags() {
         .await
         .unwrap();
     assert_eq!(desc, r#"{"enabled":"1","password":"s3cret"}"#);
+    // A new app URL drops the stored password: it must never be sent to another host.
+    app.post_form(
+        "/items/10",
+        &format!(
+            "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+             &tags[]=0&tags[]={tag_id}&config[enabled]=1&config[password]="
+        ),
+    )
+    .await;
+    let desc: String = sqlx::query_scalar("SELECT description FROM items WHERE id = 10")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!desc.contains("s3cret"), "{desc}");
     let tags: Vec<i64> =
         sqlx::query_scalar("SELECT tag_id FROM item_tag WHERE item_id = 10 ORDER BY tag_id")
             .fetch_all(&db)

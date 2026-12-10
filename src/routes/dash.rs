@@ -35,16 +35,23 @@ async fn dash(
     let mut page = Page::load(&state, &session, &user, "dash").await?;
     let db = &state.db;
     let treat_tags_as = page.settings.get("treat_tags_as").unwrap_or("").to_string();
+    // The honeycomb draws its own apps and has no tag filter: only the pin list is shared.
+    let hive_on = crate::hive::enabled();
     let (mut apps, mut categories, mut taglist, mut pinlist) = (vec![], vec![], vec![], None);
     match treat_tags_as.as_str() {
-        "categories" => categories = items::categories(db, user.id).await?,
+        "categories" if !hive_on => categories = items::categories(db, user.id).await?,
+        "categories" => {}
         "tags" => {
-            apps = items::apps(db, user.id, true).await?;
+            if !hive_on {
+                apps = items::apps(db, user.id, true).await?;
+                taglist = items::taglist(db, user.id).await?;
+            }
             pinlist = Some(items::apps(db, user.id, false).await?);
-            taglist = items::taglist(db, user.id).await?;
         }
         _ => {
-            apps = items::dashboard_folders(db, user.id).await?;
+            if !hive_on {
+                apps = items::dashboard_folders(db, user.id).await?;
+            }
             pinlist = Some(items::pinlist_folders(db, user.id).await?);
         }
     }
@@ -53,10 +60,12 @@ async fn dash(
     }
 
     let tiles = TileBuilder::load(&state, &page).await?;
-    let hive = if crate::hive::enabled() {
+    let hive = if hive_on {
         let pinned = items::apps(db, user.id, true).await?;
         let tags = crate::hive::tags(db, user.id).await?;
-        Some(crate::hive::json(&pinned, &tiles, &tags))
+        // `/get_stats` needs a login; visitors of a public dashboard would only poll for 401s.
+        let stats = crate::auth::is_open_to_visitor(&user, &session);
+        Some(crate::hive::json(&pinned, &tiles, &tags, stats))
     } else {
         None
     };
@@ -82,8 +91,7 @@ async fn dash(
         },
         treat_tags_as,
     };
-    // The honeycomb has no tag filter, so the tag bar would do nothing.
-    let taglist = if hive.is_some() { vec![] } else { taglist }
+    let taglist = taglist
         .iter()
         .map(|t| TagEntry {
             title: t.display_title(&page.lang),

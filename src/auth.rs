@@ -29,8 +29,9 @@ const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
 /// legitimate body (an upload).
 const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
-/// Large form bodies buffered at the same time (before auth); others wait for a slot.
-static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+/// Large form bodies buffered at the same time (before auth; up to ~11 MB each, so this caps
+/// what anonymous clients can pin at ~45 MB); others wait for a slot.
+static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Bodies declared up to this size (login, settings, ...) skip the slots, so stalled
 /// uploads cannot hold up a login.
 const SMALL_FORM: u64 = 64 * 1024;
@@ -409,7 +410,11 @@ pub fn routes() -> Router<AppState> {
         .route("/login", get(login_form).post(login))
         .route("/logout", post(logout))
         .route("/userselect", get(select_user))
-        .route("/userselect/{user}", get(set_user))
+        // Switching logs out, so it is a POST with the CSRF token: a link on another site cannot do it.
+        .route(
+            "/userselect/{user}",
+            get(|| async { view::redirect("/userselect") }).post(set_user),
+        )
         .route("/autologin/{uuid}", get(autologin))
         .route("/home", get(home))
 }
@@ -598,7 +603,6 @@ async fn select_user(
     State(state): State<AppState>,
     session: Session,
 ) -> Result<Response, AppError> {
-    session.logout();
     let users = users::all(&state.db).await?;
     let lang = view::language(&state, &session).await?;
     Ok(view::render(&view::UserSelectTemplate {

@@ -490,11 +490,29 @@ async fn userselect_and_autologin() {
     let res = app.get("/userselect").await;
     assert!(
         res.body
-            .contains(r#"<a class="user" href="/userselect/2">"#)
+            .contains(r#"<form method="POST" action="/userselect/2""#)
     );
-    assert_eq!(app.get("/userselect/2").await.location(), "/");
+    // A plain link (GET) changes nothing; the switch is a POST with the CSRF token.
+    assert_eq!(app.get("/userselect/2").await.location(), "/userselect");
+    assert_eq!(
+        app.post_form("/userselect/2", "").await.status.as_u16(),
+        419
+    );
+    let token = app.csrf().await;
+    let switch = |id: i64| format!("/userselect/{id}");
+    assert_eq!(
+        app.post_form(&switch(2), &format!("_token={token}"))
+            .await
+            .location(),
+        "/"
+    );
     assert_eq!(app.get("/").await.location(), "/login");
-    assert_eq!(app.get("/userselect/9").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.post_form(&switch(9), &format!("_token={token}"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
 
     assert_eq!(app.get("/autologin/uuid-1").await.location(), "/");
     let res = app.get("/").await;

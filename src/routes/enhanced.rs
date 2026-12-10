@@ -94,14 +94,19 @@ async fn test_config(
     let Some(app) = enhanced::find(&get("type")) else {
         return Ok((StatusCode::NOT_FOUND, "Application not found.").into_response());
     };
-    // Laravel turns "" into null; a missing password is filled from the stored item.
+    // Laravel turns "" into null; a missing password is filled from the stored item, but only for the
+    // URL it was stored for, so it can never be sent to another host.
     if data.contains_key("password")
         && matches!(get("password").as_str(), "" | "*****")
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
-        && let Some(pw) = enhanced::item_config(&item).get("password").cloned()
     {
-        data.insert("password".into(), pw);
+        let stored = enhanced::item_config(&item);
+        if stored.get("url").map(php_string) == Some(get("url"))
+            && let Some(pw) = stored.get("password").cloned()
+        {
+            data.insert("password".into(), pw);
+        }
     }
     let skip_tls = settings::effective(&state.db, user.id)
         .await?

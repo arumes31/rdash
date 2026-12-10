@@ -361,14 +361,20 @@ async fn store_logic(
     let mut config = check_config(input.map.get("config"));
     // An edit form does not send the stored password back: keep it. Heimdall's JS shows
     // "*****" as a mask and clears it on submit; treat a mask that slipped through the same.
+    // Only while the app URL stays the same: a moved item must not send the password to the new host.
     if let (Some(item), Some(Value::Object(c))) = (existing, config.as_mut())
         && (matches!(c.get("password"), Some(Value::Null))
             || matches!(c.get("password"), Some(Value::String(p)) if p == "*****"))
     {
-        let stored = item
-            .config()
-            .and_then(|s| s.get("password").cloned())
-            .unwrap_or(Value::Null);
+        let new_url = match c.get("override_url").map(view::php_string) {
+            Some(o) if !o.is_empty() => o,
+            _ => it.url.clone(),
+        };
+        let old = crate::enhanced::item_config(item);
+        let stored = match old.get("password") {
+            Some(pw) if old.get("url").map(view::php_string) == Some(new_url) => pw.clone(),
+            _ => Value::Null,
+        };
         c.insert("password".into(), stored);
     }
     it.class = match (appid.as_deref(), &application) {

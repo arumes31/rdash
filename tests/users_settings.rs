@@ -293,7 +293,7 @@ async fn non_admin_is_sent_to_the_dashboard() {
         .execute(&app.db().await)
         .await
         .unwrap();
-    app.get("/userselect/2").await;
+    app.post("/userselect/2", "").await;
     for uri in ["/users", "/users/create", "/users/1/edit"] {
         assert_eq!(app.get(uri).await.location, "/", "{uri}");
     }
@@ -313,7 +313,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
             .fetch_one(&app.db().await)
             .await
             .unwrap();
-    app.get(&format!("/userselect/{id}")).await;
+    app.post(&format!("/userselect/{id}"), "").await;
     assert_eq!(app.get("/").await.location, "/login");
     app.post("/login", "password=wrong").await;
     assert_eq!(app.get("/").await.location, "/login");

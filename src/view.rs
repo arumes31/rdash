@@ -182,6 +182,7 @@ impl Page {
 /// What `layouts/users.blade.php` reads.
 pub struct UsersPage {
     pub lang: String,
+    pub csrf_token: String,
     pub flash: Flash,
     pub alt_bg: String,
     pub vite_css: String,
@@ -210,6 +211,7 @@ impl UsersPage {
         };
         Ok(UsersPage {
             lang,
+            csrf_token: session.csrf_token(),
             flash: session.old_flash(),
             alt_bg,
             vite_css: crate::assets::vite("resources/assets/sass/app.scss"),
