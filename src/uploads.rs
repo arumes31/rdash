@@ -272,6 +272,22 @@ pub async fn store_image(
     Ok(format!("{dir}/{name}"))
 }
 
+/// Removes an upload recorded as `<dir>/<name>` (only directly inside the upload folders).
+pub async fn remove_stored(config: &Config, rel: &str) {
+    let ok = matches!(rel.split_once('/'), Some((dir, name))
+        if ["icons", "backgrounds", "avatars"].contains(&dir)
+            && !name.is_empty()
+            && !name.contains(['/', '\\'])
+            && name != ".."
+            && name != ".");
+    if ok
+        && let Err(e) = tokio::fs::remove_file(config.www_dir().join(rel)).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("removing {rel}: {e}");
+    }
+}
+
 /// Why a guarded fetch was refused (Heimdall's BlockedUrlException).
 #[derive(Debug)]
 pub struct Blocked(pub &'static str);
@@ -360,9 +376,10 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
+            // Certificates are verified (Heimdall skips this): only public hosts are fetched here,
+            // unless ALLOW_INTERNAL_REQUESTS, where self-signed LAN certificates are accepted.
             .timeout(Duration::from_secs(15))
-            // Heimdall fetches with `verify => false` (self-signed home-lab sites).
-            .tls_danger_accept_invalid_certs(true);
+            .tls_danger_accept_invalid_certs(allow_internal());
         if let (Some(addr), Some(host)) = (pin, current.host_str()) {
             // A proxy would resolve the host itself and bypass the checked address, so
             // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY.
@@ -373,8 +390,12 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         };
         let res = match client.get(current.clone()).send().await {
             Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(url = %current, "outbound request failed: {e}");
+            Err(_) => {
+                // Host only: the path and query can carry credentials, and so can the error text.
+                tracing::warn!(
+                    host = current.host_str().unwrap_or(""),
+                    "outbound request failed"
+                );
                 return Ok(None);
             }
         };

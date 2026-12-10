@@ -260,10 +260,12 @@ async fn show(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let apps = items::children(db, user.id, tag.id, true).await?;
-    let all = items::children(db, user.id, tag.id, false).await?;
-    let mut page = Page::load(&state, &session, &user, "tags.show")
-        .await?
-        .with_pinlist(&all);
+    let mut page = Page::load(&state, &session, &user, "tags.show").await?;
+    // The pin list names unpinned apps too: only for visitors who may edit.
+    if page.open_to_visitor {
+        let all = items::children(db, user.id, tag.id, false).await?;
+        page = page.with_pinlist(&all);
+    }
     page.pin_tag = tag.id;
     let taglist = items::list_by_type(db, user.id, items::TYPE_TAG)
         .await?

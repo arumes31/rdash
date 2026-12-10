@@ -183,8 +183,10 @@ async fn input<'a>(
         None => None,
     };
     let autologin = if truthy(form.get("autologin_allow")) {
+        // A new password also gets a new autologin link: the old link must not outlive it.
         Some(
             existing
+                .filter(|_| form.get("password").is_none())
                 .and_then(|u| u.autologin.clone())
                 .unwrap_or_else(uuid_v4),
         )
@@ -262,7 +264,9 @@ async fn destroy(
     if id == 1 {
         return Ok(StatusCode::OK.into_response());
     }
-    users::delete(&state.db, id).await?;
+    for file in users::delete(&state.db, id).await? {
+        uploads::remove_stored(&state.config, &file).await;
+    }
     let lang = view::language(&state, &session).await?;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.user_deleted"));
     Ok(view::redirect("/"))

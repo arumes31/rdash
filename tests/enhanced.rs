@@ -444,7 +444,7 @@ async fn appload_returns_what_the_item_form_reads() {
         "https://appslist.heimdall.site/icons/tautulli.png"
     );
     let appvalue: Value = serde_json::from_str(v["appvalue"].as_str().unwrap()).unwrap();
-    assert_eq!(appvalue["apikey"], "k");
+    assert!(appvalue.get("apikey").is_none(), "api key leaked");
     assert!(appvalue.get("password").is_none(), "password leaked");
     assert!(!body.contains("secret"));
 

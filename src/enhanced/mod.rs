@@ -46,7 +46,8 @@ pub enum Field {
     /// Text input: key, label (translated when it starts with `app.`).
     Text(&'static str, &'static str),
     /// Password input; never pre-filled.
-    Password(&'static str),
+    /// A secret (`password`, `apikey`): a password input, never echoed back.
+    Password(&'static str, &'static str),
     /// Checkbox with a hidden `0` fallback: key, label.
     Toggle(&'static str, &'static str),
     /// Multiple select `config[key][]`: key, label, (value, label) options.
@@ -92,12 +93,18 @@ pub fn item_config(item: &Item) -> Map<String, Value> {
         Some(Value::Object(m)) => m,
         _ => Map::new(),
     };
-    let url = match c.get("override_url").map(php_string) {
-        Some(o) if !o.is_empty() => o,
-        _ => item.url.clone(),
-    };
+    let url = destination(&c, &item.url);
     c.insert("url".into(), Value::String(url));
     c
+}
+
+/// The URL an app config talks to: its `override_url`, else the item URL. Stored credentials are
+/// only ever kept for the destination they were saved for.
+pub fn destination(cfg: &Map<String, Value>, item_url: &str) -> String {
+    match cfg.get("override_url").map(php_string) {
+        Some(o) if !o.is_empty() => o,
+        _ => item_url.to_string(),
+    }
 }
 
 /// Client that skips certificate checks (`ignore_tls` / `skip_tls_verification`), built once.
@@ -197,12 +204,18 @@ impl Upstream {
     }
 }
 
-/// Item config JSON without the stored password (ADR-006): what `/appload` and
-/// `/api/item` hand out. Text that is not a JSON object, or has no password, is unchanged.
+/// Config keys holding secrets: never sent to the browser or exported, and kept on edit only for
+/// the destination they were saved for.
+pub const SECRET_KEYS: &[&str] = &["password", "apikey"];
+
+/// Item config JSON without its secrets (ADR-006): what `/appload` and `/api/item` hand out.
+/// Text that is not a JSON object, or has no secret, is unchanged.
 pub fn strip_password(desc: &str) -> String {
     match serde_json::from_str::<Value>(desc) {
-        Ok(Value::Object(mut m)) if m.contains_key("password") => {
-            m.remove("password");
+        Ok(Value::Object(mut m)) if SECRET_KEYS.iter().any(|k| m.contains_key(*k)) => {
+            SECRET_KEYS.iter().for_each(|k| {
+                m.remove(*k);
+            });
             Value::Object(m).to_string()
         }
         _ => desc.to_string(),
@@ -316,10 +329,10 @@ pub fn config_form_lang(appid: &str, item: Option<&Item>, lang: &str) -> Option<
                     v.placeholder = v.label.clone();
                     v.value = get(k);
                 }
-                Field::Password(k) => {
+                Field::Password(k, label) => {
                     v.kind = "password";
                     v.key = k;
-                    v.label = t("app.apps.password");
+                    v.label = t(label);
                     v.placeholder = v.label.clone();
                 }
                 Field::Toggle(k, label) => {
@@ -374,8 +387,8 @@ mod tests {
     #[test]
     fn strip_password_keeps_other_text() {
         assert_eq!(
-            strip_password(r#"{"apikey":"k","password":"p"}"#),
-            r#"{"apikey":"k"}"#
+            strip_password(r#"{"email":"e","apikey":"k","password":"p"}"#),
+            r#"{"email":"e"}"#
         );
         assert_eq!(strip_password(r#"{"a":"x\/y"}"#), r#"{"a":"x\/y"}"#);
         assert_eq!(strip_password("plain"), "plain");

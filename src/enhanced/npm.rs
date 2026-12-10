@@ -22,7 +22,7 @@ impl EnhancedApp for NginxProxyManager {
         &[
             Field::OverrideUrl,
             Field::Text("email", "Email address"),
-            Field::Password("password"),
+            Field::Password("password", "app.apps.password"),
         ]
     }
 

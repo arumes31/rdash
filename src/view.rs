@@ -152,12 +152,26 @@ impl Page {
         crate::i18n::get().t(&self.lang, key)
     }
 
+    /// Custom CSS/JS from the settings; never on the login page, where a password is typed.
     pub fn custom_css(&self) -> &str {
-        self.settings.get("custom_css").unwrap_or("")
+        match self.route {
+            "login" => "",
+            _ => self.settings.get("custom_css").unwrap_or(""),
+        }
     }
 
     pub fn custom_js(&self) -> &str {
-        self.settings.get("custom_js").unwrap_or("")
+        match self.route {
+            "login" => "",
+            _ => self.settings.get("custom_js").unwrap_or(""),
+        }
+    }
+
+    /// The trianglify seed as a JavaScript string literal (`<` escaped, so it cannot end the script).
+    pub fn trianglify_seed_js(&self) -> String {
+        serde_json::to_string(&self.trianglify_seed)
+            .unwrap_or_else(|_| "\"\"".into())
+            .replace('<', "\\u003C")
     }
 
     pub fn version(&self) -> &'static str {

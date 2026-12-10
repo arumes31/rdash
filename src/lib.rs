@@ -40,9 +40,14 @@ pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
 
 /// The shared state for a config directory (opens/creates the database).
 pub async fn build_state(config_dir: impl AsRef<Path>) -> anyhow::Result<AppState> {
+    build_state_with(Config::new(config_dir)).await
+}
+
+/// The shared state for a given config (tests pick the layout here instead of via the environment).
+pub async fn build_state_with(config: Config) -> anyhow::Result<AppState> {
     init_tls();
-    let config = Config::new(config_dir);
     let db = db::open(&config.db_path()).await?;
+    let revoked = auth::Revoked::load(config.config_dir.join("revoked-sessions.json"));
     Ok(AppState {
         db,
         cookie_key: load_or_create_key(&config.key_path())?,
@@ -54,6 +59,7 @@ pub async fn build_state(config_dir: impl AsRef<Path>) -> anyhow::Result<AppStat
             .build()?,
         limiter: Default::default(),
         apps: Default::default(),
+        revoked: Arc::new(revoked),
     })
 }
 
@@ -72,10 +78,52 @@ pub fn router(state: AppState) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache, private"),
         ));
+    let set =
+        |name, value| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
     Router::new()
         .merge(assets::routes().with_state(state))
         .fallback_service(app)
+        // No framing by other sites (clickjacking), no MIME sniffing, no full URLs to linked apps.
+        // A script CSP is left out: Heimdall's pages and custom JS rely on inline scripts.
+        .layer(set(header::X_FRAME_OPTIONS, "SAMEORIGIN"))
+        .layer(set(
+            header::CONTENT_SECURITY_POLICY,
+            "frame-ancestors 'self'",
+        ))
+        .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(set(header::REFERRER_POLICY, "same-origin"))
         .layer(TraceLayer::new_for_http())
+}
+
+/// First start on a new database: the seeded `admin` (user 1) gets a password, so nobody who reaches a
+/// fresh instance can manage it. `RDASH_ADMIN_PASSWORD` sets it; otherwise a random one is written to
+/// `<config>/initial-admin-password` (owner-only) and never logged. Returns where it was written.
+pub async fn secure_fresh_admin(
+    state: &AppState,
+    password: Option<String>,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let (password, file) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => (p, None),
+        None => (
+            auth::random_token()[..24].to_string(),
+            Some(state.config.config_dir.join("initial-admin-password")),
+        ),
+    };
+    let hash = tokio::task::spawn_blocking({
+        let p = password.clone();
+        move || db::users::hash_password(&p)
+    })
+    .await??;
+    if let Some(path) = &file {
+        let _ = std::fs::remove_file(path);
+        write_private(path, format!("{password}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
+        .bind(hash)
+        .execute(&state.db)
+        .await?;
+    Ok(file)
 }
 
 /// The cookie encryption key in `<config>/rdash.key`, generated on first start.

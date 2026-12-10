@@ -2,9 +2,11 @@
 //! login/logout/userselect/autologin routes (Heimdall's LoginController and
 //! UserController::selectUser, CheckAllowed middleware).
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -26,6 +28,30 @@ const COOKIE: &str = "rdash_session";
 /// bundled JS posts to them without a token (no ajaxSetup header); the session cookie is
 /// SameSite=Lax, so a cross-site POST arrives without a session anyway.
 const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
+/// GET routes that change data (Heimdall's links and its bundled JS use GET for them). The CSRF token
+/// cannot guard a GET, so a request another site started (`Sec-Fetch-Site` other than same-origin or
+/// none) is refused; SameSite=Lax would still send the session on a cross-site link.
+const MUTATING_GET: &[&str] = &[
+    "/settings/clear/",
+    "/items/pin/",
+    "/items/unpin/",
+    "/items/restore/",
+    "/items/pintoggle/",
+    "/tag/add/",
+    "/tag/restore/",
+];
+
+/// A GET to a [`MUTATING_GET`] route that another site started.
+fn cross_site_mutation(parts: &Parts) -> bool {
+    let site = parts
+        .headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none");
+    !matches!(site, "same-origin" | "none")
+        && MUTATING_GET.iter().any(|p| parts.uri.path().starts_with(p))
+}
+
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
 /// legitimate body (an upload).
 const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
@@ -39,6 +65,56 @@ const SMALL_FORM: u64 = 64 * 1024;
 const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Time allowed to send a form body.
 const FORM_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A login ends this long after it was made, checked on the server (not only by the cookie's Max-Age).
+const SESSION_MAX_AGE_MS: i64 = 30 * 24 * 3600 * 1000;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Logout revocations in `<config>/revoked-sessions.json` (the Heimdall database stays untouched):
+/// per user, logins made before this time (unix ms) are void, so a copied cookie dies at logout.
+#[derive(Default)]
+pub struct Revoked {
+    path: Option<PathBuf>,
+    before: Mutex<HashMap<i64, i64>>,
+}
+
+impl Revoked {
+    pub fn load(path: PathBuf) -> Self {
+        let before = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Revoked {
+            path: Some(path),
+            before: Mutex::new(before),
+        }
+    }
+
+    /// The login of `user` made at `issued` is neither expired nor revoked.
+    fn valid(&self, user: i64, issued: i64) -> bool {
+        let before = self.before.lock().unwrap().get(&user).copied().unwrap_or(0);
+        issued > before && now_ms() - issued < SESSION_MAX_AGE_MS
+    }
+
+    /// Ends every login of `user` made until now.
+    fn revoke(&self, user: i64) {
+        let json = {
+            let mut b = self.before.lock().unwrap();
+            b.insert(user, now_ms());
+            serde_json::to_vec(&*b).unwrap_or_default()
+        };
+        let Some(path) = &self.path else { return };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)) {
+            tracing::warn!("saving {}: {e}", path.display());
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Flash {
@@ -59,6 +135,9 @@ struct SessionData {
     /// Tail of the user's password hash at login: a password change ends every session.
     #[serde(default)]
     auth_tag: String,
+    /// When the login was made (unix ms): logins expire and logout revokes them on the server.
+    #[serde(default)]
+    issued: i64,
     #[serde(default)]
     csrf: String,
     #[serde(default)]
@@ -96,6 +175,7 @@ impl Session {
         self.with(|s| {
             s.auth_user = Some(user.id);
             s.auth_tag = tag;
+            s.issued = now_ms();
         })
     }
     /// `session()->regenerateToken()`.
@@ -204,6 +284,12 @@ pub async fn session_middleware(
     }
     let stored = serde_json::to_string(&data).unwrap_or_default();
     data.old_flash = std::mem::take(&mut data.flash);
+    // An expired or revoked login is dropped (and the cookie rewritten without it).
+    if let Some(user) = data.auth_user
+        && !state.revoked.valid(user, data.issued)
+    {
+        data.auth_user = None;
+    }
 
     let (mut parts, body) = req.into_parts();
     let secure = parts.uri.scheme_str() == Some("https")
@@ -251,6 +337,9 @@ pub async fn session_middleware(
         body
     };
 
+    if cross_site_mutation(&parts) {
+        return (StatusCode::FORBIDDEN, "Cross-site request refused").into_response();
+    }
     let unsafe_method = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
     if unsafe_method && !CSRF_EXEMPT.contains(&parts.uri.path()) {
         let token = form_token.or_else(|| {
@@ -287,8 +376,7 @@ pub async fn session_middleware(
         .http_only(true)
         .same_site(SameSite::Lax)
         .secure(secure)
-        // Laravel's remember-me lifetime; the session is the login.
-        .max_age(time::Duration::days(5 * 365))
+        .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
         .build();
     (jar.add(cookie), res).into_response()
 }
@@ -504,7 +592,7 @@ fn in_net(ip: IpAddr, net: &str) -> bool {
 
 /// The client address for the login throttle: the peer, or, when the peer is a trusted
 /// proxy, the right-most `X-Forwarded-For` entry that is not itself a trusted proxy.
-fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+pub(crate) fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
     client_ip_with(peer, headers, &TRUSTED_PROXIES)
 }
 
@@ -594,7 +682,11 @@ async fn login(
     }
 }
 
-async fn logout(session: Session) -> Response {
+/// Also ends the user's other logins (other browsers, copied cookies).
+async fn logout(State(state): State<AppState>, session: Session) -> Response {
+    if let Some(user) = session.auth_user_id() {
+        state.revoked.revoke(user);
+    }
     session.invalidate();
     view::redirect("/")
 }

@@ -18,6 +18,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub limiter: Arc<RateLimiter>,
     pub apps: Arc<crate::enhanced::applist::Apps>,
+    pub revoked: Arc<crate::auth::Revoked>,
 }
 
 impl FromRef<AppState> for Key {

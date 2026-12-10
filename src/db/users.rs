@@ -131,9 +131,19 @@ pub async fn update(pool: &SqlitePool, id: i64, u: &UserInput<'_>) -> sqlx::Resu
 }
 
 /// UserController::destroy: hard-deletes the user's own items (item_tag and
-/// setting_user rows cascade), then the user.
-pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
+/// setting_user rows cascade), then the user. Returns the uploads (`icons/...`, `avatars/...`,
+/// `backgrounds/...`) the user had that nothing references any more, for the caller to remove.
+pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<String>> {
     let mut tx = pool.begin().await?;
+    let files: Vec<String> = sqlx::query_scalar(
+        "SELECT avatar FROM users WHERE id = ?1 AND avatar IS NOT NULL \
+         UNION SELECT icon FROM items WHERE user_id = ?1 AND icon IS NOT NULL \
+         UNION SELECT uservalue FROM setting_user WHERE user_id = ?1 AND uservalue IS NOT NULL \
+           AND setting_id IN (SELECT id FROM settings WHERE type = 'image')",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM items WHERE user_id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -142,5 +152,21 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    let mut orphans = Vec::new();
+    for f in files {
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE icon = ?1) \
+             OR EXISTS(SELECT 1 FROM users WHERE avatar = ?1) \
+             OR EXISTS(SELECT 1 FROM setting_user WHERE uservalue = ?1) \
+             OR EXISTS(SELECT 1 FROM settings WHERE value = ?1)",
+        )
+        .bind(&f)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !used {
+            orphans.push(f);
+        }
+    }
+    tx.commit().await?;
+    Ok(orphans)
 }

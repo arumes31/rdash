@@ -4958,11 +4958,14 @@ var APP_LOAD_URL = "appload";
 * @param {array} errors
 */
 var updateStatus = ({ item, errors }) => {
-	console.log(item, errors);
-	let statusLine;
-	if (errors.length === 0) statusLine = `<li class="success"><i class="fas fa-circle-check"></i> Imported: ${item.title} </li>`;
-	else statusLine = `<li class="fail"><i class="fas fa-circle-xmark"></i> Failed: ${item.title} - ${errors[0]} </li>`;
-	document.querySelector(".import-status").innerHTML += statusLine;
+	// rdash: built from DOM nodes and textContent; titles and errors come from the imported file.
+	const ok = errors.length === 0;
+	const line = document.createElement("li");
+	line.className = ok ? "success" : "fail";
+	const icon = document.createElement("i");
+	icon.className = ok ? "fas fa-circle-check" : "fas fa-circle-xmark";
+	line.append(icon, ok ? ` Imported: ${item.title} ` : ` Failed: ${item.title} - ${errors[0]} `);
+	document.querySelector(".import-status").append(line);
 };
 /**
 *

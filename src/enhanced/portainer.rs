@@ -36,7 +36,7 @@ impl EnhancedApp for Portainer {
             Field::Hidden("dataonly", "1"),
             Field::OverrideUrl,
             Field::Text("username", "app.apps.username"),
-            Field::Password("password"),
+            Field::Password("password", "app.apps.password"),
             Field::Toggle("ignore_tls", "Skip TLS verification"),
         ]
     }

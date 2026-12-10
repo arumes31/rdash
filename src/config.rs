@@ -1,15 +1,18 @@
 use std::path::{Path, PathBuf};
 
-/// Paths inside the Heimdall-compatible `/config` volume.
+/// Paths inside the Heimdall-compatible `/config` volume, and the dashboard layout.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub config_dir: PathBuf,
+    /// The dashboard is a honeycomb (default) rather than Heimdall's tiles (`RDASH_LAYOUT=tiles`).
+    pub hive: bool,
 }
 
 impl Config {
     pub fn new(config_dir: impl AsRef<Path>) -> Self {
         Self {
             config_dir: config_dir.as_ref().to_path_buf(),
+            hive: crate::hive::enabled(),
         }
     }
 

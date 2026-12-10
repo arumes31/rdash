@@ -43,6 +43,19 @@ impl App {
         }
     }
 
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    async fn tiles() -> App {
+        let dir = TempDir::new().unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.hive = false;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+        App {
+            dir,
+            router,
+            cookie: None,
+        }
+    }
+
     async fn db(&self) -> SqlitePool {
         SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -230,7 +243,7 @@ async fn schema_equals_heimdall() {
 
 #[tokio::test]
 async fn dashboard_renders_items_with_heimdall_dom() {
-    let mut app = App::new().await;
+    let mut app = App::tiles().await;
     let db = app.db().await;
     insert_item(&db, 1, "Test App", "#161b1f", "").await;
     insert_item(
@@ -353,9 +366,80 @@ async fn login_with_laravel_bcrypt_hash() {
     let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
     let fresh = body[start..start + 40].to_string();
 
+    // A copy of the logged-in cookie (another browser, a stolen cookie) dies with the logout.
+    let copied = app.cookie.clone();
     let res = app.post_form("/logout", &format!("_token={fresh}")).await;
     assert_eq!(res.location(), "/");
     assert_eq!(app.get("/").await.location(), "/login");
+    app.cookie = copied;
+    assert_eq!(app.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn cross_site_get_mutations_are_refused() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "One", "#000", "").await;
+    let get = |site: &str| {
+        Request::get("/items/unpin/1")
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.send(get("cross-site")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.send(get("same-site")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(app.send(get("same-origin")).await.status, StatusCode::FOUND);
+    // Pages that change nothing still open from links on other sites.
+    let page = Request::get("/")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.send(page).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn fresh_admin_gets_a_password_in_a_private_file() {
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    let file = rdash::secure_fresh_admin(&state, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let pw = std::fs::read_to_string(&file).unwrap();
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password(pw.trim()));
+    assert!(pw.trim().len() >= 20);
+    // An explicit password is used as given and writes no file.
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    assert!(
+        rdash::secure_fresh_admin(&state, Some("pick-me".into()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password("pick-me"));
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers() {
+    let mut app = App::new().await;
+    let res = app.get("/").await;
+    let h = |k: &str| {
+        res.headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
+    assert_eq!(h("x-frame-options"), "SAMEORIGIN");
+    assert_eq!(h("content-security-policy"), "frame-ancestors 'self'");
+    assert_eq!(h("x-content-type-options"), "nosniff");
 }
 
 #[tokio::test]
@@ -579,7 +663,8 @@ async fn health_matches_heimdall_and_is_rate_limited() {
     insert_item(&app.db().await, 1, "One", "#000", "").await;
     let res = app.get("/health").await;
     assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.body, r#"{"status":"ok","items":1,"users":1}"#);
+    // Outside the container (no loopback peer): no counts.
+    assert_eq!(res.body, r#"{"status":"ok"}"#);
     for _ in 0..29 {
         assert_eq!(app.get("/health").await.status, StatusCode::OK);
     }

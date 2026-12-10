@@ -48,6 +48,19 @@ impl App {
         }
     }
 
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    async fn tiles() -> App {
+        let dir = TempDir::new().unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.hive = false;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+        App {
+            dir,
+            router,
+            cookie: None,
+        }
+    }
+
     async fn db(&self) -> SqlitePool {
         SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -167,7 +180,7 @@ async fn insert_tag(db: &SqlitePool, id: i64, title: &str, slug: &str) {
 
 #[tokio::test]
 async fn create_item_with_uploaded_png_appears_on_dashboard() {
-    let mut app = App::new().await;
+    let mut app = App::tiles().await;
     let token = app.csrf().await;
     let res = app
         .post_multipart(
@@ -409,6 +422,23 @@ async fn update_with_tags() {
         .await
         .unwrap();
     assert!(!desc.contains("s3cret"), "{desc}");
+    // The same when the form sends no config at all and the stored one is kept.
+    sqlx::query("UPDATE items SET url = 'https://example.test', description = '{\"password\":\"s3cret\",\"apikey\":\"k\",\"enabled\":\"1\"}' WHERE id = 10")
+        .execute(&db)
+        .await
+        .unwrap();
+    app.post_form(
+        "/items/10",
+        &format!(
+            "_token={token}&_method=PATCH&title=New+Title&url=https://elsewhere.test&pinned=0&tags[]=0&tags[]={tag_id}"
+        ),
+    )
+    .await;
+    let desc: String = sqlx::query_scalar("SELECT description FROM items WHERE id = 10")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(desc, r#"{"enabled":"1"}"#);
     let tags: Vec<i64> =
         sqlx::query_scalar("SELECT tag_id FROM item_tag WHERE item_id = 10 ORDER BY tag_id")
             .fetch_all(&db)
