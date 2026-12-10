@@ -403,28 +403,55 @@ async fn cross_site_get_mutations_are_refused() {
 }
 
 #[tokio::test]
-async fn fresh_admin_gets_a_password_in_a_private_file() {
+async fn untouched_admin_gets_a_password_in_a_private_file() {
+    use rdash::AdminSetup;
     let dir = TempDir::new().unwrap();
     let state = rdash::build_state(dir.path()).await.unwrap();
-    let file = rdash::secure_fresh_admin(&state, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let AdminSetup::File(file) = rdash::secure_fresh_admin(&state, None).await.unwrap() else {
+        panic!("expected a password file");
+    };
     let pw = std::fs::read_to_string(&file).unwrap();
     let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
     assert!(user.verify_password(pw.trim()));
     assert!(pw.trim().len() >= 20);
-    // An explicit password is used as given and writes no file.
+    // Once it has a password, later starts leave it alone.
+    let again = rdash::secure_fresh_admin(&state, None).await.unwrap();
+    assert_eq!(again, AdminSetup::InUse);
+
+    // An explicit password (here: whatever the temp dir is called) is used as given, without a file.
+    let dir = TempDir::new().unwrap();
+    let chosen = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    let setup = rdash::secure_fresh_admin(&state, Some(chosen.clone()));
+    assert_eq!(setup.await.unwrap(), AdminSetup::FromEnv);
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password(&chosen));
+
+    // A database in use (a passwordless Heimdall with apps) is never changed.
     let dir = TempDir::new().unwrap();
     let state = rdash::build_state(dir.path()).await.unwrap();
-    assert!(
-        rdash::secure_fresh_admin(&state, Some("pick-me".into()))
-            .await
-            .unwrap()
-            .is_none()
+    insert_item(&state.db, 1, "One", "#000", "").await;
+    assert_eq!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::InUse
     );
     let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
-    assert!(user.verify_password("pick-me"));
+    assert!(!user.has_password());
+
+    // An empty database file (an interrupted restore) counts as new.
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("www")).unwrap();
+    std::fs::write(dir.path().join("www/app.sqlite"), b"").unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    assert!(matches!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::File(_)
+    ));
 }
 
 #[tokio::test]

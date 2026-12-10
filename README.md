@@ -67,10 +67,11 @@ Heimdall's app list.</sub>
 - **Hardened defaults:**
   - A new install gets an admin password.
   - Logins expire on the server, and logout ends them in every browser.
-  - Stored app credentials are never sent to the browser and stay with the host they were saved
-    for.
-  - Data-changing links refuse requests started by other sites, and every response is protected
-    against framing.
+  - New passwords need at least 8 characters.
+  - Stored app credentials (any `password`, `token`, `secret` or `*key` field) are never sent to
+    the browser and stay with the host they were saved for.
+  - Data-changing links and token-free posts refuse requests started by other sites, calls that
+    reach your apps are rate limited, and every response is protected against framing.
 - **A small, locked-down container.** Multi-arch images with SBOM and provenance attestations,
   an unprivileged user (UID 1000) and a built-in healthcheck.
 
@@ -161,6 +162,10 @@ as in Heimdall.
 - **Behind a reverse proxy**, send `X-Forwarded-Proto: https` so the session cookie is marked
   `Secure`, and set HSTS in the proxy. rdash itself sends `X-Frame-Options`, `frame-ancestors`,
   `nosniff` and `Referrer-Policy`, but no CORS header.
+- **A user without a password is open to everyone who can reach rdash**, as in Heimdall: visitors
+  can add, change and delete that user's apps, edit their settings (custom JS included) and make
+  rdash query the configured apps. The same holds for *public front* while the user has no
+  password. Give every user a password unless rdash sits on a trusted network only.
 - **The application list** ships with the binary and is refreshed from `appslist.heimdall.site`
   on start and by "Update app list".
 

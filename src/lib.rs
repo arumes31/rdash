@@ -95,18 +95,41 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-/// First start on a new database: the seeded `admin` (user 1) gets a password, so nobody who reaches a
-/// fresh instance can manage it. `RDASH_ADMIN_PASSWORD` sets it; otherwise a random one is written to
-/// `<config>/initial-admin-password` (owner-only) and never logged. Returns where it was written.
+/// What [`secure_fresh_admin`] did.
+#[derive(Debug, PartialEq)]
+pub enum AdminSetup {
+    /// The database is in use (more users, a password, or any item): nothing changed.
+    InUse,
+    /// The password came from `RDASH_ADMIN_PASSWORD`.
+    FromEnv,
+    /// A random password was written to this owner-only file.
+    File(std::path::PathBuf),
+}
+
+/// An untouched database (only the seeded `admin`, still without a password, and no items) gets an
+/// admin password, so nobody who reaches a new instance can manage it. Checked on every start, so an
+/// empty database file or a start that died after creating the schema is covered too.
+/// `RDASH_ADMIN_PASSWORD` sets it; otherwise a random one goes to `<config>/initial-admin-password`
+/// (owner-only), never to the log.
 pub async fn secure_fresh_admin(
     state: &AppState,
     password: Option<String>,
-) -> anyhow::Result<Option<std::path::PathBuf>> {
-    let (password, file) = match password.filter(|p| !p.is_empty()) {
-        Some(p) => (p, None),
+) -> anyhow::Result<AdminSetup> {
+    let untouched: bool = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM users) = 1 \
+         AND EXISTS(SELECT 1 FROM users WHERE id = 1 AND password IS NULL) \
+         AND NOT EXISTS(SELECT 1 FROM items WHERE id != 0)",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    if !untouched {
+        return Ok(AdminSetup::InUse);
+    }
+    let (password, setup) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => (p, AdminSetup::FromEnv),
         None => (
             auth::random_token()[..24].to_string(),
-            Some(state.config.config_dir.join("initial-admin-password")),
+            AdminSetup::File(state.config.config_dir.join("initial-admin-password")),
         ),
     };
     let hash = tokio::task::spawn_blocking({
@@ -114,7 +137,7 @@ pub async fn secure_fresh_admin(
         move || db::users::hash_password(&p)
     })
     .await??;
-    if let Some(path) = &file {
+    if let AdminSetup::File(path) = &setup {
         let _ = std::fs::remove_file(path);
         write_private(path, format!("{password}\n").as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
@@ -123,7 +146,7 @@ pub async fn secure_fresh_admin(
         .bind(hash)
         .execute(&state.db)
         .await?;
-    Ok(file)
+    Ok(setup)
 }
 
 /// The cookie encryption key in `<config>/rdash.key`, generated on first start.
@@ -156,7 +179,7 @@ fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
@@ -168,6 +191,6 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, data)
 }

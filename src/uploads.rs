@@ -319,6 +319,20 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 return is_public_ip(IpAddr::V4(v4));
             }
             let s = v6.segments();
+            let v4 = |hi: u16, lo: u16| IpAddr::V4(((u32::from(hi) << 16) | u32::from(lo)).into());
+            // Forms that carry an IPv4 address: judge the embedded one. NAT64 (64:ff9b::/96),
+            // 6to4 (2002::/16) and the deprecated IPv4-compatible ::a.b.c.d.
+            let compat = s[..6] == [0; 6] && !v6.is_loopback() && !v6.is_unspecified();
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || compat {
+                return is_public_ip(v4(s[6], s[7]));
+            }
+            if s[0] == 0x2002 {
+                return is_public_ip(v4(s[1], s[2]));
+            }
+            // Local-use NAT64 (64:ff9b:1::/48) and Teredo (2001::/32) can reach private hosts too.
+            if (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1) || (s[0] == 0x2001 && s[1] == 0) {
+                return false;
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -535,10 +549,22 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:c0a8:0101::1",
+            "::192.168.1.1",
+            "2001::1",
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            "64:ff9b::808:808",
+            "2002:0808:0808::1",
+        ] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
         }
     }

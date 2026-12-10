@@ -41,15 +41,17 @@ const MUTATING_GET: &[&str] = &[
     "/tag/restore/",
 ];
 
-/// A GET to a [`MUTATING_GET`] route that another site started.
+/// A request another site started to a route the CSRF token does not guard: a [`MUTATING_GET`]
+/// route, or a [`CSRF_EXEMPT`] POST (reachable cross-site for a passwordless, cookie-less user).
 fn cross_site_mutation(parts: &Parts) -> bool {
     let site = parts
         .headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("none");
+    let path = parts.uri.path();
     !matches!(site, "same-origin" | "none")
-        && MUTATING_GET.iter().any(|p| parts.uri.path().starts_with(p))
+        && (MUTATING_GET.iter().any(|p| path.starts_with(p)) || CSRF_EXEMPT.contains(&path))
 }
 
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest

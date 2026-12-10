@@ -131,10 +131,14 @@ async fn validate(state: &AppState, form: &Input, id: Option<i64>) -> anyhow::Re
         }
         _ => {}
     }
-    if let Some(p) = form.get("password")
-        && form.get("password_confirmation") != Some(p)
-    {
-        errors.push("The password field confirmation does not match.".into());
+    if let Some(p) = form.get("password") {
+        // Not in Heimdall: a new password needs 8 characters (Laravel's `min:8` message).
+        if p.chars().count() < 8 {
+            errors.push("The password field must be at least 8 characters.".into());
+        }
+        if form.get("password_confirmation") != Some(p) {
+            errors.push("The password field confirmation does not match.".into());
+        }
     }
     let mut file_errors = vec![];
     validate_file(form, true, &mut file_errors);

@@ -204,18 +204,23 @@ impl Upstream {
     }
 }
 
-/// Config keys holding secrets: never sent to the browser or exported, and kept on edit only for
-/// the destination they were saved for.
-pub const SECRET_KEYS: &[&str] = &["password", "apikey"];
+/// A config key that holds a secret (`password`, `apikey`, `token`, `client_secret`, `api_key`, ...),
+/// also in configs Heimdall wrote for apps rdash has no native port of. Secrets are never sent to the
+/// browser or exported, and are kept on edit only for the destination they were saved for.
+pub fn is_secret(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    ["pass", "token", "secret", "apikey", "api_key", "api-key"]
+        .iter()
+        .any(|s| k.contains(s))
+        || k.ends_with("key")
+}
 
 /// Item config JSON without its secrets (ADR-006): what `/appload` and `/api/item` hand out.
 /// Text that is not a JSON object, or has no secret, is unchanged.
 pub fn strip_password(desc: &str) -> String {
     match serde_json::from_str::<Value>(desc) {
-        Ok(Value::Object(mut m)) if SECRET_KEYS.iter().any(|k| m.contains_key(*k)) => {
-            SECRET_KEYS.iter().for_each(|k| {
-                m.remove(*k);
-            });
+        Ok(Value::Object(mut m)) if m.keys().any(|k| is_secret(k)) => {
+            m.retain(|k, _| !is_secret(k));
             Value::Object(m).to_string()
         }
         _ => desc.to_string(),
@@ -387,8 +392,10 @@ mod tests {
     #[test]
     fn strip_password_keeps_other_text() {
         assert_eq!(
-            strip_password(r#"{"email":"e","apikey":"k","password":"p"}"#),
-            r#"{"email":"e"}"#
+            strip_password(
+                r#"{"email":"e","apikey":"k","password":"p","token":"t","client_secret":"s","api_key":"a","enabled":"1"}"#
+            ),
+            r#"{"email":"e","enabled":"1"}"#
         );
         assert_eq!(strip_password(r#"{"a":"x\/y"}"#), r#"{"a":"x\/y"}"#);
         assert_eq!(strip_password("plain"), "plain");

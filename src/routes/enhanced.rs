@@ -33,6 +33,20 @@ struct LiveStats {
     html: String,
 }
 
+/// Each of these makes rdash call an upstream app: capped per dashboard user and minute, so a
+/// visitor of a public (passwordless) dashboard cannot turn rdash into a request amplifier.
+fn limited(state: &AppState, route: &str, user: i64, max: u32) -> bool {
+    !state.limiter.hit(
+        &format!("{route}|{user}"),
+        max,
+        std::time::Duration::from_secs(60),
+    )
+}
+
+fn too_many() -> Response {
+    (StatusCode::TOO_MANY_REQUESTS, "Too Many Attempts.").into_response()
+}
+
 fn inactive() -> Response {
     Json(LiveStats {
         status: "inactive",
@@ -47,6 +61,10 @@ async fn get_stats(
     RequireUser(user): RequireUser,
     Path(id): Path<String>,
 ) -> Result<Response, AppError> {
+    // A dashboard polls each live app every 30 s, in every open tab.
+    if limited(&state, "stats", user.id, 600) {
+        return Ok(too_many());
+    }
     let Ok(id) = id.parse::<i64>() else {
         return Ok(inactive());
     };
@@ -84,6 +102,9 @@ async fn test_config(
     RequireUser(user): RequireUser,
     body: Bytes,
 ) -> Result<Response, AppError> {
+    if limited(&state, "test", user.id, 30) {
+        return Ok(too_many());
+    }
     let mut data = Map::new();
     for (k, v) in serde_urlencoded::from_bytes::<Vec<(String, String)>>(&body).unwrap_or_default() {
         if let Some(key) = k.strip_prefix("data[").and_then(|k| k.strip_suffix(']')) {
@@ -96,10 +117,10 @@ async fn test_config(
     };
     // Laravel turns "" into null; a missing secret is filled from the stored item, but only for the
     // URL it was stored for, so it can never be sent to another host.
-    let missing: Vec<&str> = enhanced::SECRET_KEYS
-        .iter()
-        .copied()
-        .filter(|k| data.contains_key(*k) && matches!(get(k).as_str(), "" | "*****"))
+    let missing: Vec<String> = data
+        .keys()
+        .filter(|k| enhanced::is_secret(k) && matches!(get(k).as_str(), "" | "*****"))
+        .cloned()
         .collect();
     if !missing.is_empty()
         && let Ok(id) = get("id").parse::<i64>()
@@ -108,8 +129,8 @@ async fn test_config(
         let stored = enhanced::item_config(&item);
         if stored.get("url").map(php_string) == Some(get("url")) {
             for k in missing {
-                if let Some(v) = stored.get(k).cloned() {
-                    data.insert(k.into(), v);
+                if let Some(v) = stored.get(&k).cloned() {
+                    data.insert(k, v);
                 }
             }
         }
@@ -176,6 +197,9 @@ async fn appload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
+    if limited(&state, "appload", user.id, 120) {
+        return Ok(too_many());
+    }
     let (appid, item_id) = appload_input(&headers, &body);
     let Some(appid) = appid.filter(|a| a != "null") else {
         return Ok(Html("").into_response());

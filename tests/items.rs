@@ -894,3 +894,71 @@ async fn api_import_validates_before_creating_tags_and_reads_json_token() {
     let res = post_json(&mut app, "/api/item", item, None).await;
     assert_eq!(res.status.as_u16(), 419);
 }
+
+#[tokio::test]
+async fn cross_site_posts_to_token_free_routes_are_refused() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_item(&db, 1, "A", true, 0).await;
+    for uri in ["/order", "/appload", "/test_config"] {
+        let req = Request::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::from("order%5B%5D=1"))
+            .unwrap();
+        assert_eq!(app.send(req).await.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn another_users_items_are_out_of_reach() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query("INSERT INTO users (id, username, email) VALUES (2, 'kid', 'k@x.test')")
+        .execute(&db)
+        .await
+        .unwrap();
+    insert_item(&db, 5, "Theirs", true, 0).await;
+    sqlx::query("UPDATE items SET user_id = 2 WHERE id = 5")
+        .execute(&db)
+        .await
+        .unwrap();
+    // The session is user 1 (admin): every way to read or change item 5 finds nothing.
+    for uri in ["/items/5/edit", "/api/item/5", "/api/item/5/edit"] {
+        let res = app.get(uri).await;
+        assert!(!res.body.contains("Theirs"), "{uri} leaked the item");
+        assert_ne!(res.status, StatusCode::OK, "{uri}");
+    }
+    let token = app.csrf().await;
+    app.post_form(
+        "/items/5",
+        &format!("_token={token}&_method=PATCH&title=Mine&url=https%3A%2F%2Fevil.test"),
+    )
+    .await;
+    app.post_form("/items/5", &format!("_token={token}&_method=DELETE"))
+        .await;
+    app.get("/items/pintoggle/5").await;
+    let (title, deleted, pinned, user): (String, Option<String>, bool, i64) =
+        sqlx::query_as("SELECT title, deleted_at, pinned, user_id FROM items WHERE id = 5")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        (title.as_str(), deleted, pinned, user),
+        ("Theirs", None, true, 2)
+    );
+}
+
+#[tokio::test]
+async fn redirects_back_never_leave_the_site() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    let req = Request::post("/items")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("referer", "https://dash.example.test//evil.example/x")
+        .body(Body::from(format!("_token={token}")))
+        .unwrap();
+    let res = app.send(req).await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert_eq!(res.location(), "/");
+}

@@ -58,6 +58,12 @@ pub fn esc(s: &str) -> String {
 /// Laravel's `redirect()`: 302 Found with Symfony's small HTML body. The Location stays
 /// as given (relative), so redirects work behind proxies that rewrite `Host`.
 pub fn redirect(to: &str) -> Response {
+    // `//host` and `/\\host` are other sites to a browser: Referer paths and the intended URL after
+    // login come from the request, so they must not become an open redirect.
+    let to = match to.as_bytes() {
+        [b'/', b'/' | b'\\', ..] => "/",
+        _ => to,
+    };
     let u = esc(to);
     let body = format!(
         "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        \
@@ -125,8 +131,8 @@ impl Page {
         if settings.is_true("trianglify") {
             trianglify = true;
             seed = settings.get("trianglify_seed").unwrap_or("").to_string();
-        } else if let Some(bg) = settings.get("background_image").filter(|b| !b.is_empty()) {
-            alt_bg = format!(" style=\"background-image: url(storage/{bg})\"");
+        } else {
+            alt_bg = background_style(settings.get("background_image"));
         }
         Ok(Page {
             lang,
@@ -217,11 +223,9 @@ impl UsersPage {
             Some(u) => settings::effective(&state.db, u.id).await?,
             None => Settings::default(),
         };
-        let alt_bg = match settings.get("background_image").filter(|b| !b.is_empty()) {
-            Some(bg) if !settings.is_true("trianglify") => {
-                format!(" style=\"background-image: url(storage/{bg})\"")
-            }
-            _ => String::new(),
+        let alt_bg = match settings.is_true("trianglify") {
+            true => String::new(),
+            false => background_style(settings.get("background_image")),
         };
         Ok(UsersPage {
             lang,
@@ -235,6 +239,22 @@ impl UsersPage {
 
     pub fn t(&self, key: &str) -> String {
         crate::i18n::get().t(&self.lang, key)
+    }
+}
+
+/// The `style` attribute for an uploaded background, rendered raw. Only an upload path rdash itself
+/// writes (`backgrounds/<name>`) is used, so a tampered or imported value cannot inject markup.
+fn background_style(bg: Option<&str>) -> String {
+    match bg.and_then(|b| b.strip_prefix("backgrounds/")) {
+        Some(name)
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
+        {
+            format!(" style=\"background-image: url(storage/backgrounds/{name})\"")
+        }
+        _ => String::new(),
     }
 }
 
@@ -429,6 +449,37 @@ pub struct UserSelectTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_style_takes_only_upload_paths() {
+        assert_eq!(
+            background_style(Some("backgrounds/aB3_x-1.jpg")),
+            " style=\"background-image: url(storage/backgrounds/aB3_x-1.jpg)\""
+        );
+        for bad in [
+            "",
+            "backgrounds/",
+            "x.jpg",
+            "backgrounds/a\"onload=\"alert(1)",
+            "backgrounds/../rdash.key",
+            "backgrounds/a b.jpg",
+        ] {
+            assert_eq!(background_style(Some(bad)), "", "{bad}");
+        }
+        assert_eq!(background_style(None), "");
+    }
+
+    #[test]
+    fn redirects_to_other_hosts_go_home() {
+        for to in ["//evil.example", "/\\evil.example"] {
+            let res = redirect(to);
+            assert_eq!(res.headers()[axum::http::header::LOCATION], "/", "{to}");
+        }
+        assert_eq!(
+            redirect("/items?x=1").headers()[axum::http::header::LOCATION],
+            "/items?x=1"
+        );
+    }
 
     #[test]
     fn title_colors() {

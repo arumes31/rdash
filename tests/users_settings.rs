@@ -173,6 +173,7 @@ async fn admin_creates_edits_and_deletes_a_user() {
     for msg in [
         "The username field is required.",
         "The email field must be a valid email address.",
+        "The password field must be at least 8 characters.",
         "The password field confirmation does not match.",
         "The file field must be an image.",
     ] {
@@ -185,8 +186,8 @@ async fn admin_creates_edits_and_deletes_a_user() {
             &[
                 ("username", " bob "),
                 ("email", "bob@example.test"),
-                ("password", "pw1"),
-                ("password_confirmation", "pw1"),
+                ("password", "pw1-long-enough"),
+                ("password_confirmation", "pw1-long-enough"),
                 ("public_front", "0"),
                 ("autologin_allow", "0"),
                 ("autologin_allow", "1"),
@@ -305,7 +306,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
     let mut app = App::new().await;
     app.post(
         "/users",
-        "username=pat&email=p%40x.test&password=s3cret&password_confirmation=s3cret&public_front=0&autologin_allow=1",
+        "username=pat&email=p%40x.test&password=s3cret-pw&password_confirmation=s3cret-pw&public_front=0&autologin_allow=1",
     )
     .await;
     let (id, uuid): (i64, String) =
@@ -317,7 +318,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
     assert_eq!(app.get("/").await.location, "/login");
     app.post("/login", "password=wrong").await;
     assert_eq!(app.get("/").await.location, "/login");
-    assert_eq!(app.post("/login", "password=s3cret").await.location, "/");
+    assert_eq!(app.post("/login", "password=s3cret-pw").await.location, "/");
     assert_eq!(app.get("/").await.status, StatusCode::OK);
     app.refresh_token().await;
 

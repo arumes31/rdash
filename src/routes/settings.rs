@@ -142,7 +142,8 @@ async fn list_value(
                 None => t("app.options.none"),
             }
         }
-        _ => t(value.unwrap_or("")),
+        // Free text (custom CSS/JS, the trianglify seed, ...) is shown as text, never as markup.
+        _ => esc(&t(value.unwrap_or(""))),
     })
 }
 

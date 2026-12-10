@@ -366,12 +366,14 @@ async fn store_logic(
         let old = crate::enhanced::item_config(item);
         let same_host =
             old.get("url").map(view::php_string) == Some(crate::enhanced::destination(c, &it.url));
-        for k in crate::enhanced::SECRET_KEYS {
-            let blank = matches!(c.get(*k), Some(Value::Null))
-                || matches!(c.get(*k), Some(Value::String(p)) if p == "*****");
-            if blank {
-                let stored = old.get(*k).filter(|_| same_host).cloned();
-                c.insert((*k).into(), stored.unwrap_or(Value::Null));
+        for (k, v) in c.iter_mut() {
+            let blank = v.is_null() || v.as_str() == Some("*****");
+            if blank && crate::enhanced::is_secret(k) {
+                *v = old
+                    .get(k)
+                    .filter(|_| same_host)
+                    .cloned()
+                    .unwrap_or(Value::Null);
             }
         }
     }
