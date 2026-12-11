@@ -167,12 +167,22 @@ pub async fn secure_fresh_admin(
         && let Err(e) = std::fs::rename(&tmp, path)
     {
         // Unpublished, the password is lost: undo it (only if still ours), so the next start retries.
-        let _ = std::fs::remove_file(&tmp);
-        sqlx::query("UPDATE users SET password = NULL WHERE id = 1 AND password = ?")
+        // The temp file goes only once the undo worked; until then it is the password's only copy.
+        let undo = sqlx::query("UPDATE users SET password = NULL WHERE id = 1 AND password = ?")
             .bind(&hash)
             .execute(&state.db)
-            .await?;
-        return Err(anyhow::Error::new(e).context(format!("writing {}", path.display())));
+            .await;
+        let err = anyhow::Error::new(e).context(format!("writing {}", path.display()));
+        return Err(match undo {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                err
+            }
+            Err(u) => err.context(format!(
+                "undoing the admin password failed ({u}); it is in {}",
+                tmp.display()
+            )),
+        });
     }
     Ok(setup)
 }
