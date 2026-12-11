@@ -55,6 +55,10 @@ async fn dash(
             pinlist = Some(items::pinlist_folders(db, user.id).await?);
         }
     }
+    // The honeycomb draws apps only: offer no folders to pin there.
+    if hive_on && let Some(all) = &mut pinlist {
+        all.retain(|i| i.item_type == 0);
+    }
     // The pin list names unpinned apps too: only for visitors who may edit.
     if let Some(all) = &pinlist
         && page.open_to_visitor

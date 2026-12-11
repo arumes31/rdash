@@ -149,7 +149,7 @@ pub async fn secure_fresh_admin(
             .with_context(|| format!("writing {}", tmp.display()))?;
     }
     let set = sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
-        .bind(hash)
+        .bind(&hash)
         .execute(&state.db)
         .await;
     let set = match set {
@@ -163,8 +163,16 @@ pub async fn secure_fresh_admin(
         let _ = std::fs::remove_file(&tmp);
         return Ok(AdminSetup::InUse);
     }
-    if let AdminSetup::File(path) = &setup {
-        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    if let AdminSetup::File(path) = &setup
+        && let Err(e) = std::fs::rename(&tmp, path)
+    {
+        // Unpublished, the password is lost: undo it (only if still ours), so the next start retries.
+        let _ = std::fs::remove_file(&tmp);
+        sqlx::query("UPDATE users SET password = NULL WHERE id = 1 AND password = ?")
+            .bind(&hash)
+            .execute(&state.db)
+            .await?;
+        return Err(anyhow::Error::new(e).context(format!("writing {}", path.display())));
     }
     Ok(setup)
 }

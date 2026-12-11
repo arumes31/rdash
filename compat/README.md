@@ -64,8 +64,8 @@ Deliberate exceptions, applied by `compat/exceptions.sh` (called from
 - `X-Frame-Options`, `Content-Security-Policy`, `X-Content-Type-Options` and `Referrer-Policy`
   are optional: rdash adds them to every response (framing and sniffing protection), Heimdall
   sent none.
-- `/health` answers `{"status":"ok"}`: rdash reports item and user counts only to loopback
-  callers, and the replay reaches it from another container.
+- `/health` compares only `{"status":"ok"`; the rest is `[..]`: rdash reports item and user
+  counts only to loopback callers, and the replay reaches it from another container.
 - Absolute URLs Laravel builds from the request's `Host` (`http://127.0.0.1:<port>/login` in
   `Location`, redirect bodies and `/search/items` icons) keep only their path: the host part is
   `[..]`. rdash answers with root-relative URLs, which keep working behind proxies that rewrite

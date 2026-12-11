@@ -1,6 +1,6 @@
 # App replay
 
-Build: `sh /repo/compat/servers/run.sh rdash-compat-original-locked '{port}'`
+Build: `sh /repo/compat/servers/run.sh rdash-compat-rdash-locked '{port}'`
 
 Passed: 17/17
 

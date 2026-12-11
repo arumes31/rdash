@@ -443,6 +443,33 @@ async fn untouched_admin_gets_a_password_in_a_private_file() {
     let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
     assert!(!user.has_password());
 
+    // When the file cannot be published (a directory in its place), the password is undone, so a
+    // later start publishes one instead of leaving nobody able to log in.
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    std::fs::create_dir(dir.path().join("initial-admin-password")).unwrap();
+    assert!(rdash::secure_fresh_admin(&state, None).await.is_err());
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(!user.has_password());
+    std::fs::remove_dir(dir.path().join("initial-admin-password")).unwrap();
+    assert!(matches!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::File(_)
+    ));
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("initial-admin-password."))
+            .count(),
+        0,
+        "no temp file left"
+    );
+
     // An empty database file (an interrupted restore) counts as new.
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join("www")).unwrap();
