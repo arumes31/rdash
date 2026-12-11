@@ -23,7 +23,10 @@ impl EnhancedApp for Tautulli {
     }
 
     fn fields(&self) -> &'static [Field] {
-        &[Field::OverrideUrl, Field::Text("apikey", "app.apps.apikey")]
+        &[
+            Field::OverrideUrl,
+            Field::Password("apikey", "app.apps.apikey"),
+        ]
     }
 
     fn test<'a>(&'a self, up: &'a Upstream) -> BoxFut<'a, String> {

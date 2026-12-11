@@ -61,6 +61,11 @@ Deliberate exceptions, applied by `compat/exceptions.sh` (called from
 - `Access-Control-Allow-Origin: *` on `/api/item` (Laravel's CORS default for `api/*`) is
   optional: rdash does not send it, so another website cannot read the item list (URLs, API
   keys in item config) through a visitor's browser on an install without a password.
+- `X-Frame-Options`, `Content-Security-Policy`, `X-Content-Type-Options` and `Referrer-Policy`
+  are optional: rdash adds them to every response (framing and sniffing protection), Heimdall
+  sent none.
+- `/health` compares only `{"status":"ok"`; the rest is `[..]`: rdash reports item and user
+  counts only to loopback callers, and the replay reaches it from another container.
 - Absolute URLs Laravel builds from the request's `Host` (`http://127.0.0.1:<port>/login` in
   `Location`, redirect bodies and `/search/items` icons) keep only their path: the host part is
   `[..]`. rdash answers with root-relative URLs, which keep working behind proxies that rewrite

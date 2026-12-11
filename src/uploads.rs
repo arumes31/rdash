@@ -272,6 +272,22 @@ pub async fn store_image(
     Ok(format!("{dir}/{name}"))
 }
 
+/// Removes an upload recorded as `<dir>/<name>` (only directly inside the upload folders).
+pub async fn remove_stored(config: &Config, rel: &str) {
+    let ok = matches!(rel.split_once('/'), Some((dir, name))
+        if ["icons", "backgrounds", "avatars"].contains(&dir)
+            && !name.is_empty()
+            && !name.contains(['/', '\\'])
+            && name != ".."
+            && name != ".");
+    if ok
+        && let Err(e) = tokio::fs::remove_file(config.www_dir().join(rel)).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("removing {rel}: {e}");
+    }
+}
+
 /// Why a guarded fetch was refused (Heimdall's BlockedUrlException).
 #[derive(Debug)]
 pub struct Blocked(pub &'static str);
@@ -303,6 +319,20 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 return is_public_ip(IpAddr::V4(v4));
             }
             let s = v6.segments();
+            let v4 = |hi: u16, lo: u16| IpAddr::V4(((u32::from(hi) << 16) | u32::from(lo)).into());
+            // Forms that carry an IPv4 address: judge the embedded one. NAT64 (64:ff9b::/96),
+            // 6to4 (2002::/16) and the deprecated IPv4-compatible ::a.b.c.d.
+            let compat = s[..6] == [0; 6] && !v6.is_loopback() && !v6.is_unspecified();
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || compat {
+                return is_public_ip(v4(s[6], s[7]));
+            }
+            if s[0] == 0x2002 {
+                return is_public_ip(v4(s[1], s[2]));
+            }
+            // Local-use NAT64 (64:ff9b:1::/48) and Teredo (2001::/32) can reach private hosts too.
+            if (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1) || (s[0] == 0x2001 && s[1] == 0) {
+                return false;
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -360,9 +390,10 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
+            // Certificates are verified (Heimdall skips this): only public hosts are fetched here,
+            // unless ALLOW_INTERNAL_REQUESTS, where self-signed LAN certificates are accepted.
             .timeout(Duration::from_secs(15))
-            // Heimdall fetches with `verify => false` (self-signed home-lab sites).
-            .tls_danger_accept_invalid_certs(true);
+            .tls_danger_accept_invalid_certs(allow_internal());
         if let (Some(addr), Some(host)) = (pin, current.host_str()) {
             // A proxy would resolve the host itself and bypass the checked address, so
             // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY.
@@ -373,8 +404,12 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         };
         let res = match client.get(current.clone()).send().await {
             Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(url = %current, "outbound request failed: {e}");
+            Err(_) => {
+                // Host only: the path and query can carry credentials, and so can the error text.
+                tracing::warn!(
+                    host = current.host_str().unwrap_or(""),
+                    "outbound request failed"
+                );
                 return Ok(None);
             }
         };
@@ -514,10 +549,22 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:c0a8:0101::1",
+            "::192.168.1.1",
+            "2001::1",
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            "64:ff9b::808:808",
+            "2002:0808:0808::1",
+        ] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
         }
     }

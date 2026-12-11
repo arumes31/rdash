@@ -35,30 +35,54 @@ async fn dash(
     let mut page = Page::load(&state, &session, &user, "dash").await?;
     let db = &state.db;
     let treat_tags_as = page.settings.get("treat_tags_as").unwrap_or("").to_string();
+    // The honeycomb draws its own apps and has no tag filter: only the pin list is shared.
+    let hive_on = state.config.hive;
     let (mut apps, mut categories, mut taglist, mut pinlist) = (vec![], vec![], vec![], None);
     match treat_tags_as.as_str() {
-        "categories" => categories = items::categories(db, user.id).await?,
+        "categories" if !hive_on => categories = items::categories(db, user.id).await?,
+        "categories" => {}
         "tags" => {
-            apps = items::apps(db, user.id, true).await?;
+            if !hive_on {
+                apps = items::apps(db, user.id, true).await?;
+                taglist = items::taglist(db, user.id).await?;
+            }
             pinlist = Some(items::apps(db, user.id, false).await?);
-            taglist = items::taglist(db, user.id).await?;
         }
         _ => {
-            apps = items::dashboard_folders(db, user.id).await?;
+            if !hive_on {
+                apps = items::dashboard_folders(db, user.id).await?;
+            }
             pinlist = Some(items::pinlist_folders(db, user.id).await?);
         }
     }
-    if let Some(all) = &pinlist {
+    // The honeycomb draws apps only: offer no folders to pin there.
+    if hive_on && let Some(all) = &mut pinlist {
+        all.retain(|i| i.item_type == 0);
+    }
+    // The pin list names unpinned apps too: only for visitors who may edit.
+    if let Some(all) = &pinlist
+        && page.open_to_visitor
+    {
         page = page.with_pinlist(all);
     }
 
     let tiles = TileBuilder::load(&state, &page).await?;
-    let hive = if crate::hive::enabled() {
-        let pinned = items::apps(db, user.id, true).await?;
-        let tags = crate::hive::tags(db, user.id).await?;
-        Some(crate::hive::json(&pinned, &tiles, &tags))
-    } else {
+    let pinned = match hive_on {
+        true => items::apps(db, user.id, true).await?,
+        false => vec![],
+    };
+    // No pinned apps: the usual empty page with its "add an item" links, not an empty honeycomb.
+    let hive = if pinned.is_empty() {
         None
+    } else {
+        let tags = crate::hive::tags(db, user.id).await?;
+        // `/get_stats` needs a login; visitors of a public dashboard would only poll for 401s.
+        Some(crate::hive::json(
+            &pinned,
+            &tiles,
+            &tags,
+            page.open_to_visitor,
+        ))
     };
     let sortable = SortableTemplate {
         apps: apps.iter().map(|a| tiles.tile(a)).collect(),
@@ -82,8 +106,7 @@ async fn dash(
         },
         treat_tags_as,
     };
-    // The honeycomb has no tag filter, so the tag bar would do nothing.
-    let taglist = if hive.is_some() { vec![] } else { taglist }
+    let taglist = taglist
         .iter()
         .map(|t| TagEntry {
             title: t.display_title(&page.lang),
@@ -117,6 +140,7 @@ async fn dash(
         no_apps,
         sortable,
         uptime: crate::uptime::configured().is_some(),
+        reload_on_pin: hive_on && hive.is_none(),
         hive,
         page,
     };
@@ -139,6 +163,10 @@ async fn health(
     let local = connect.is_some_and(|c| c.0.0.ip().is_loopback());
     if !local && !state.limiter.hit("health", 30, Duration::from_secs(60)) {
         return Ok((StatusCode::TOO_MANY_REQUESTS, "Too many attempts.").into_response());
+    }
+    // Counts only for the container's own check: outsiders learn nothing about the instance.
+    if !local {
+        return Ok(Json(serde_json::json!({"status": "ok"})).into_response());
     }
     Ok(Json(Health {
         status: "ok",

@@ -74,3 +74,5 @@
 }
 .rdh-clock span { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #a0a0a0; }
 @media (max-width: 700px) { .rdh-clock { top: 14px; left: 18px; } .rdh-clock b { font-size: 34px; } }
+/* Homepage search ("tiles" provider): apps that do not match fade out. */
+.rdh-c.rdh-off { opacity: 0.15; pointer-events: none; transition: opacity 0.2s; }

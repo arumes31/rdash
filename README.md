@@ -1,75 +1,99 @@
 <h1 align="center">
   <picture>
-    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=1">
-    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=1">
-    <img src="docs/assets/rdash-hero-dark.png?v=1" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to a grid of Heimdall-style app tiles">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=2">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=2">
+    <img src="docs/assets/rdash-hero-dark.png?v=2" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to a honeycomb of app hexes outlined by their uptime rings">
   </picture>
 </h1>
 
 <p align="center">
   <a href="https://github.com/arumes31/rdash/actions/workflows/ci.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/arumes31/rdash/actions/workflows/docker.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/docker.yml/badge.svg?branch=main" alt="Docker build status"></a>
+  <a href="https://github.com/arumes31/rdash/actions/workflows/codeql.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL status"></a>
   <a href="https://github.com/arumes31/rdash/pkgs/container/rdash"><img src="https://img.shields.io/badge/image-ghcr.io%2Farumes31%2Frdash-2f313a?logo=docker&logoColor=white" alt="Container image on GHCR"></a>
+  <img src="https://img.shields.io/badge/rust-1.94%2B%20·%20edition%202024-ce422b?logo=rust&logoColor=white" alt="Rust 1.94 or newer, edition 2024">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ce422b" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/dashboard.webp" width="100%" alt="rdash dashboard with sixteen app tiles on Heimdall's night-sky background; the Tautulli and Speedtest Tracker tiles show live stats">
+  <img src="docs/assets/screenshots/hive.webp" width="100%" alt="rdash honeycomb dashboard: 42 demo apps in eight colour-coded categories, each hex outlined by its 24-hour uptime ring, two marked down with a red dot, a lightning dragon flying along a category border and a clock in the top left corner">
 </p>
 
-[Heimdall](https://github.com/linuxserver/Heimdall), the application dashboard, rebuilt in Rust.
-rdash is a drop-in replacement for the `lscr.io/linuxserver/heimdall` container: same `/config`
-volume, same SQLite database, same uploaded icons and backgrounds, same routes and the same page
-markup, so existing custom CSS and JavaScript keep working.
+**rdash** is [Heimdall](https://github.com/linuxserver/Heimdall), the application dashboard,
+rebuilt in Rust. It is a drop-in replacement for the `lscr.io/linuxserver/heimdall` container: it
+uses the same `/config` volume, the same SQLite database, the same uploaded icons and the same
+routes and page markup. On top of that it draws your apps as a live honeycomb, with up/down status
+and uptime from [ruptime](https://github.com/arumes31/ruptime).
 
-One static binary in a small distroless image (about 23 MB, amd64 and arm64): no PHP, no nginx,
-no s6.
+It ships as one static binary in a distroless image of about 23 MB (amd64 and arm64), with no PHP,
+nginx or s6.
 
-## What you get
+<sub>Screenshots use synthetic demo data: `example.com` hosts, a mocked ruptime and app icons from
+Heimdall's app list.</sub>
 
-- **Everything Heimdall's dashboard does**: tiles, tags (folders, tags or categories), pinning
-  and drag-and-drop order, search providers, background images, custom CSS/JS, multiple users
-  with optional passwords, public front page, autologin links, import/export, all of Heimdall's
-  languages.
-- **Your existing data, untouched**: reads and writes Heimdall's `app.sqlite` as is. No schema
-  changes, no migrations, and you can switch back at any time.
-- **Live stats** for the [enhanced apps](#enhanced-apps), implemented natively instead of
-  downloaded PHP classes.
-- **A small, locked-down container**: multi-arch images (amd64, arm64) with SBOM and
-  provenance attestations, running as an unprivileged user (UID 1000 by default) with a
-  built-in healthcheck.
+## Contents
+
+[Key features](#key-features) · [Getting started](#getting-started) · [Configuration](#configuration) ·
+[Technology stack](#technology-stack) · [Architecture](#project-architecture) ·
+[Project structure](#project-structure) · [Development workflow](#development-workflow) ·
+[Coding standards](#coding-standards) · [Testing](#testing) · [Contributing](#contributing) ·
+[License](#license)
+
+## Key features
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/screenshots/item-form-enhanced.webp" alt="Item edit form for Speedtest Tracker with its enhanced-app config: URL, stats to show and a test button"></td>
-    <td width="50%"><img src="docs/assets/screenshots/settings.webp" alt="Settings page with system, appearance and miscellaneous sections"></td>
+    <td width="52%"><img src="docs/assets/screenshots/hive-open.webp" alt="An opened hex for Uptime Kuma showing its status, 100% uptime over 24 hours and a 150 ms response time, laid over the neighbouring hexes"></td>
+    <td>
+      <b>Honeycomb dashboard (default)</b><br>
+      Every pinned app is a glass hex. Apps are grouped by their first tag, and each category is one
+      connected region in its own colour. Hover or focus a hex to open it with its status, 24-hour
+      uptime, response time and live stats.<br><br>
+      <b>Uptime at a glance</b><br>
+      Each hex outline fills with the app's 24-hour uptime from ruptime. A pulsing red dot marks
+      apps that are down.
+    </td>
+  </tr>
+</table>
+
+- **Everything Heimdall's dashboard does.** Tiles, tags (as folders, tags or categories),
+  pinning and drag-and-drop order, search providers, background images, custom CSS/JS, multiple
+  users with optional passwords, a public front page, autologin links, import/export and all of
+  Heimdall's languages. Set `RDASH_LAYOUT=tiles` for Heimdall's original tile layout.
+- **Your existing data, untouched.** rdash reads and writes Heimdall's `app.sqlite` as it is: no
+  schema changes, no migrations. You can switch back at any time.
+- **Live stats** for the [enhanced apps](#enhanced-apps), built into rdash instead of downloaded
+  as PHP classes.
+- **Hardened defaults:**
+  - A new install gets an admin password.
+  - Logins expire on the server, and logout ends them in every browser.
+  - New passwords need at least 8 characters.
+  - Stored app credentials (any `password`, `token`, `secret` or `*key` field) are never sent to
+    the browser and stay with the host they were saved for.
+  - Data-changing links and token-free posts refuse requests started by other sites, calls that
+    reach your apps are rate limited, and every response is protected against framing.
+- **A small, locked-down container.** Multi-arch images with SBOM and provenance attestations,
+  an unprivileged user (UID 1000) and a built-in healthcheck.
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/assets/screenshots/dashboard.webp" alt="Classic layout: Heimdall-style app tiles on a night-sky background; the Tautulli and Speedtest Tracker tiles show live stats"></td>
+    <td width="33%"><img src="docs/assets/screenshots/item-form-enhanced.webp" alt="Item edit form for Speedtest Tracker with its enhanced-app config: URL, stats to show and a test button"></td>
+    <td width="33%"><img src="docs/assets/screenshots/settings.webp" alt="Settings page with system, appearance and miscellaneous sections"></td>
   </tr>
   <tr>
+    <td align="center"><code>RDASH_LAYOUT=tiles</code>: Heimdall's tiles</td>
     <td align="center">Item form with an enhanced-app config</td>
     <td align="center">Settings, as in Heimdall</td>
   </tr>
 </table>
 
-<sub>Screenshots use synthetic demo data (`example.com` / `home.arpa` hosts, mocked upstream
-stats). App icons come from Heimdall's app list.</sub>
+## Getting started
 
-## How it stays compatible
-
-`compat/` holds HTTP cases recorded from the original Heimdall container with
-[rust-anything](https://github.com/erkamyaman/rust-anything) on synthetic fixture databases.
-All 46 cases replay against rdash; around 80 unit and integration tests cover the rest. Replay
-them yourself (needs only Docker):
+**You need:** Docker (or any OCI runtime), and a directory for `/config` that UID 1000 can write.
 
 ```sh
-scripts/compat-replay.sh                       # builds the image from this checkout
-RDASH_IMAGE=ghcr.io/arumes31/rdash:latest scripts/compat-replay.sh
-```
-
-See [compat/README.md](compat/README.md) for what is covered and how to re-record.
-
-## Quick start
-
-```sh
+mkdir -p config && sudo chown -R 1000:1000 config
 docker run -d --name rdash \
   -p 8080:80 \
   -v ./config:/config \
@@ -78,7 +102,9 @@ docker run -d --name rdash \
   ghcr.io/arumes31/rdash:latest
 ```
 
-Open <http://localhost:8080>. With Docker Compose:
+Open <http://localhost:8080> and log in as `admin` with the password from
+`config/initial-admin-password`, or set your own with `RDASH_ADMIN_PASSWORD` on the first start.
+Change it under *Users* afterwards. To use Docker Compose instead:
 
 ```yaml
 services:
@@ -90,27 +116,29 @@ services:
       - "8080:80"
     volumes:
       - ./config:/config
+    # Optional: up/down status and uptime rings from ruptime
+    # environment:
+    #   RDASH_RUPTIME_URL: http://ruptime:3001
+    #   RDASH_RUPTIME_API_KEY: <ruptime API key>
     restart: unless-stopped
 ```
 
-The config directory must be writable by the user the container runs as
-(`sudo chown -R 1000:1000 ./config`).
-
-## Migrating from linuxserver/heimdall
+### Migrating from linuxserver/heimdall
 
 rdash reads the config directory Heimdall already has (`/config/www/app.sqlite`,
-`/config/www/icons`, `/config/www/backgrounds`, ...).
+`/config/www/icons`, `/config/www/backgrounds`, and so on). An existing database keeps its users
+and passwords as they are.
 
 1. Stop Heimdall and back up its config directory:
    `tar czf heimdall-config-$(date +%F).tar.gz ./config`
-2. Make it owned by the user rdash runs as. linuxserver's `PUID`/`PGID` are not used; set
-   `user:` to the same IDs instead (`PUID=1000`, `PGID=1000` becomes `user: "1000:1000"`).
-3. Replace `image: lscr.io/linuxserver/heimdall` with `image: ghcr.io/arumes31/rdash:latest`,
-   keep the same volume, map your port to container port 80 (rdash serves plain HTTP only; drop
-   the `443` mapping and terminate TLS in your reverse proxy) and start it.
+2. Make the directory owned by the user rdash runs as. linuxserver's `PUID`/`PGID` are not used:
+   set `user:` to the same IDs instead (`PUID=1000`, `PGID=1000` becomes `user: "1000:1000"`).
+3. Replace `image: lscr.io/linuxserver/heimdall` with `image: ghcr.io/arumes31/rdash:latest` and
+   keep the same volume. Map your port to container port 80; rdash serves plain HTTP only, so drop
+   the `443` mapping and terminate TLS in your reverse proxy. Then start it.
 
-Rollback: stop rdash, switch the image back to `lscr.io/linuxserver/heimdall` (restore the backup
-if you want to undo changes made while rdash ran) and start it again.
+To roll back, stop rdash and switch the image back to `lscr.io/linuxserver/heimdall`. Restore the
+backup if you want to undo changes made while rdash ran, then start it again.
 
 ## Configuration
 
@@ -118,98 +146,197 @@ if you want to undo changes made while rdash ran) and start it again.
 |---|---|---|
 | `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
 | `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
+| `RDASH_LAYOUT` | honeycomb | `tiles` keeps Heimdall's tile layout instead of the honeycomb |
+| `RDASH_ADMIN_PASSWORD` | unset | Password for `admin` on a **new** database. Unset: a random one is written to `$RDASH_CONFIG/initial-admin-password` (owner-only) |
+| `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`) |
+| `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled). Only sent to ruptime, never to the browser |
+| `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client, for the login and autocomplete limits. Unset: the peer address is used. Set it behind a proxy, or every visitor shares one login limit |
+| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (with self-signed certificates). Enhanced-app stats always may |
 | `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
-| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (enhanced-app stats always may). While `false`, those fetches connect directly to the checked address and ignore `HTTP(S)_PROXY` |
-| `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client for the login throttle. Unset: the peer address is used |
-| `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`). With the API key below, tiles show each app's availability |
-| `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled in ruptime). Only sent to ruptime, never to the browser |
-| `RDASH_LAYOUT` | unset | `hive` draws the dashboard as a honeycomb (see below); unset keeps Heimdall's tiles |
 
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
 as in Heimdall.
 
-- **Host it at the root of its own host name** (`dash.example.com`, not `example.com/dash`).
-  rdash uses root-relative URLs and has no `APP_URL` or sub-path setting; Heimdall's `APP_URL`
-  in `/config/www/.env` is ignored.
-- **Port 80 inside the container** as UID 1000 works on Docker by default. On runtimes that do
-  not allow it, set `RDASH_LISTEN=0.0.0.0:8080` and map that.
+- **Host rdash at the root of its own host name** (`dash.example.com`, not `example.com/dash`).
+  There is no `APP_URL` or sub-path setting.
 - **Behind a reverse proxy**, send `X-Forwarded-Proto: https` so the session cookie is marked
-  `Secure`. rdash sends no `Strict-Transport-Security` header (plain-HTTP LAN access keeps
-  working; set HSTS in the proxy) and, unlike Heimdall, no `Access-Control-Allow-Origin: *` on
-  `/api/item`, so other websites cannot read your item list through your browser.
-- **The application list** ships with the binary (Heimdall's bundled copy) and is refreshed from
-  `appslist.heimdall.site` on start and by "Update app list"; offline, the bundled list is used.
+  `Secure`, and set HSTS in the proxy. rdash itself sends `X-Frame-Options`, `frame-ancestors`,
+  `nosniff` and `Referrer-Policy`, but no CORS header.
+- **A user without a password is open to everyone who can reach rdash**, as in Heimdall: visitors
+  can add, change and delete that user's apps, edit their settings (custom JS included) and make
+  rdash query the configured apps. The same holds for *public front* while the user has no
+  password. Give every user a password unless rdash sits on a trusted network only.
+- **The application list** ships with the binary and is refreshed from `appslist.heimdall.site`
+  on start and by "Update app list".
 
-## Enhanced apps
+### Honeycomb dashboard
 
-Heimdall downloads PHP classes for live tile stats; rdash implements them natively. Supported:
+- Each app belongs to the category of its first tag (in tag order); apps without a tag go to
+  *Other*. Categories get colours that fit their names: media purple, security red, network teal
+  and so on.
+- Lightning arcs run along the seams between categories, and a lightning dragon flies along the
+  category borders.
+- Animations stop when the system asks for reduced motion. Reordering and the pin list stay on
+  the tile layout; manage apps under *Items* and categories under *Tags*.
 
-- Tautulli
-- Speedtest Tracker
-- Nginx Proxy Manager
-- Portainer
+### Availability from ruptime
 
-Every other application still works as a normal tile (icon, colour, link). Item configuration
-is stored in the same format as Heimdall's, so switching back keeps it.
+With `RDASH_RUPTIME_URL` and `RDASH_RUPTIME_API_KEY` set, rdash calls ruptime's `GET /api/uptime`
+at most every 30 seconds. It matches each monitor to an app by the host of the app's URL (a
+same-named monitor first), otherwise by name, and ignores paused monitors. Status colours are green
+for up, red for down, amber for pending and blue for maintenance. This needs a ruptime that
+includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19).
 
-## Honeycomb dashboard
+### Enhanced apps
 
-With `RDASH_LAYOUT=hive` the dashboard shows the pinned apps as one honeycomb instead of tiles.
+These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager** and
+**Portainer**. Every other app works as a normal tile or hex. Item configuration is stored in
+Heimdall's format. Passwords and API keys are kept on save, but only while the app's URL stays the
+same.
 
-![Honeycomb dashboard with demo apps](docs/hive.png)
+### Not supported
 
-- Each app belongs to the category of its first tag (in tag order); apps without a tag go to *Other*. Every
-  category is one connected region of the honeycomb, in a colour that fits its name (media purple, security
-  red, network teal, monitoring lime, backup amber …).
-- A thin outline marks each category, lightning arcs along the seams where two categories meet, and a
-  lightning dragon flies along every category border, taking the colour of the category it passes.
-- A pulsing red dot marks an app that ruptime reports down (see below); other apps show no dot. Each hex's outline fills
-  clockwise with its 24-hour uptime, like a progress ring. Hover or focus a hex to open it sideways:
-  status, 24-hour uptime ring, response time and the live stats of enhanced apps (Tautulli streams and so on).
-- Animations stop when the system asks for reduced motion. Reordering and the pin list stay on the classic
-  layout; manage apps under *Items* and categories under *Tags*. The page behind the honeycomb is plain
-  black, whatever background image is set, with a clock and the date in the top left corner.
+- Heimdall's ~120 other enhanced-app integrations (the apps work as tiles; live stats do not)
+- Sub-path deployments (`APP_URL`)
+- Roles mode
+- HTTP Basic / `REMOTE_USER` login
+- Password reset by email
+- The S3 storage backend
 
-## Availability from ruptime
+## Technology stack
 
-With `RDASH_RUPTIME_URL` and `RDASH_RUPTIME_API_KEY` set, every tile whose app is monitored in
-ruptime shows a status dot (green up, red down and pulsing, amber pending, blue maintenance) and
-its 24-hour uptime; hover the tile for the response time and the monitor's name. rdash asks ruptime's
-`GET /api/uptime` at most every 30 seconds and matches monitors to tiles by the host of the tile
-URL (a same-named monitor first when several check that host), otherwise by name. Paused
-monitors are ignored. Without the variables nothing changes. The endpoint needs a ruptime that
-includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19) (the `{ok, uptime}` response for
-API keys); older versions leave every indicator blank.
+| Layer | Choice |
+|---|---|
+| Language | Rust stable, edition 2024, MSRV 1.94 |
+| HTTP | [axum](https://github.com/tokio-rs/axum) 0.8 on [tokio](https://tokio.rs) 1.x, tower-http |
+| Templates | [askama](https://github.com/askama-rs/askama) 0.16, ports of Heimdall's Blade views |
+| Database | SQLite via [sqlx](https://github.com/launchbadge/sqlx) 0.9 (Heimdall's schema, rollback journal) |
+| Sessions | axum-extra private (encrypted) cookies, bcrypt password hashes (Laravel `$2y$`) |
+| Outbound HTTP | reqwest 0.13 with rustls (ring), SSRF-guarded fetches for lookups |
+| Frontend | Heimdall's compiled Vite bundle and translations, embedded with rust-embed; the honeycomb is plain JS, CSS and SVG (`assets/public/hive`) |
+| Container | Static musl build (cargo-chef), `gcr.io/distroless/static-debian13:nonroot` |
+| CI | GitHub Actions: fmt, clippy, tests, docs, MSRV, cargo-deny, cargo-machete, CodeQL, multi-arch Docker |
 
-## Not supported
+## Project architecture
 
-Heimdall's ~120 other enhanced-app integrations (tiles work, live stats do not), sub-path
-deployments (`APP_URL`), roles mode, HTTP Basic / `REMOTE_USER` login, password reset by email
-and the S3 storage backend.
-
-## Building from source
-
-```sh
-cargo build --release          # target/release/rdash
-docker build -t rdash .        # image for the host's architecture
-docker buildx build --platform linux/amd64,linux/arm64 -t rdash .   # both (QEMU for the other)
+```mermaid
+flowchart LR
+    B[Browser] -->|HTTP| P[Reverse proxy<br/>TLS, HSTS]
+    P --> R
+    subgraph rdash [rdash: one binary]
+        R[axum router] --> A[Embedded assets<br/>/build /hive /css ...]
+        R --> S[Session middleware<br/>cookie, CSRF, method spoofing]
+        S --> H[Route handlers<br/>dash · items · tags · users · settings]
+        H --> T[askama templates]
+        H --> D[(SQLite<br/>Heimdall schema)]
+        H --> E[Enhanced apps<br/>Tautulli · Speedtest · NPM · Portainer]
+        H --> U[ruptime client<br/>30 s cache]
+    end
+    D --- V[/config volume/]
+    E -->|live stats| X[Your apps]
+    U -->|GET /api/uptime| Y[ruptime]
 ```
 
-Requires a current stable Rust toolchain (`rust-toolchain.toml`).
+- **Requests** go through one session middleware. It decrypts the cookie, applies Laravel's
+  `_method` spoofing, checks the CSRF token and refuses cross-site requests to data-changing
+  links, all before routing.
+- **Data** stays in Heimdall's `app.sqlite`. Every item query applies Heimdall's scopes itself:
+  the soft-delete filter, and the current user plus shared items. rdash-only state (cookie key,
+  logout revocations, first admin password) lives in separate files next to the database.
+- **The dashboard** renders server-side. In honeycomb mode the page carries a JSON island that
+  `hive.js` draws; the script polls `/uptime.json` and `/get_stats/{id}` every 30 seconds.
 
-## Development
+The design decisions are recorded as ADRs in [docs/PLAN.md](docs/PLAN.md).
+
+## Project structure
+
+```text
+src/
+  main.rs, lib.rs     entry point (serve | healthcheck), state, router, first-run admin
+  auth.rs             session cookie, CSRF, login throttle, logout revocation
+  routes/             handlers: dash, items, tags, users, settings, enhanced apps
+  db/                 Heimdall schema and queries (items, users, settings, applications)
+  enhanced/           native live-stats apps and the Heimdall app list
+  hive.rs, uptime.rs  honeycomb JSON island, ruptime client
+  uploads.rs          form parsing, image sniffing, SSRF-guarded fetch
+templates/            askama ports of Heimdall's Blade views
+assets/public/        Heimdall's compiled frontend (vendored) and hive/ (rdash's honeycomb)
+assets/lang/          Heimdall's translations as JSON
+tests/                integration tests against a temp config dir (synthetic data only)
+compat/               HTTP cases recorded from the original Heimdall container
+scripts/              compat record/replay, Heimdall frontend import
+docs/                 PLAN.md (ADRs), README assets and screenshots
+```
+
+## Development workflow
+
+1. Branch from `main`. Changes reach `main` only through pull requests, which are squash-merged.
+2. Every PR runs CI: rustfmt, clippy with warnings as errors, tests, docs, an MSRV build,
+   cargo-deny (advisories, licences, bans), cargo-machete (unused dependencies), CodeQL and the
+   Docker build for both architectures.
+3. PRs are reviewed by CodeRabbit (or an equivalent independent review). Blocking findings are
+   fixed before merging.
+4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest`; `v*` tags publish versioned
+   images.
+
+```sh
+cargo build --release                      # target/release/rdash
+docker build -t rdash .                    # image for the host's architecture
+docker buildx build --platform linux/amd64,linux/arm64 -t rdash .
+```
+
+## Coding standards
+
+- **Heimdall compatibility comes first.** Keep the database schema, routes, form field names and
+  page markup Heimdall's, so existing data, custom CSS/JS and Heimdall's bundled JS keep working.
+  When rdash deliberately differs (security fixes, the honeycomb), say so in a comment.
+- **Lean code.** Use the standard library, the existing helpers or an installed crate before
+  writing new code, and add no dependency for a few lines. Comments explain *why*, not *what*.
+- **Formatting and lints:** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must be
+  clean.
+- **Security at the edges.** Bound every SQL parameter. Escape template output: use `|safe` only
+  for HTML rdash built and escaped itself. Never send stored secrets to the browser, and never log
+  URLs that can carry credentials.
+- **Assets are served locally**, not from CDNs.
+- **Synthetic data only** in tests, fixtures and screenshots.
+
+## Testing
 
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+cargo test                                 # unit + integration tests
 cargo deny check
+scripts/compat-replay.sh                   # Heimdall HTTP equivalence (needs Docker)
 ```
 
-CI runs the same checks plus an MSRV build, `cargo doc`, an unused-dependency check, CodeQL and
-the Docker build. The compatibility replay is described [above](#how-it-stays-compatible).
+- **Unit tests** sit next to the code (`#[cfg(test)]`): parsers, address checks, image sniffing,
+  the honeycomb JSON, the ruptime matching.
+- **Integration tests** (`tests/*.rs`) build the whole app on a temporary config directory and
+  drive it over HTTP: logins and throttling, CSRF, logout revocation, uploads, enhanced apps
+  against mock upstreams, import/export and credential handling.
+- **Compatibility replay.** `compat/` holds 46 HTTP cases recorded from the original Heimdall
+  container with [rust-anything](https://github.com/erkamyaman/rust-anything) on synthetic fixture
+  databases. All of them replay against rdash
+  (`RDASH_IMAGE=ghcr.io/arumes31/rdash:latest scripts/compat-replay.sh` for a published image).
+  See [compat/README.md](compat/README.md).
 
-## Credits and license
+## Contributing
+
+Issues and pull requests are welcome.
+
+- Follow the [development workflow](#development-workflow) and [coding standards](#coding-standards)
+  above. Keep a PR to one change, with a test that fails without it.
+- Good examples to model changes on:
+  - `src/enhanced/tautulli.rs`: a complete enhanced app in about 60 lines.
+  - `src/uptime.rs`: an external integration with a cached client, matching rules and unit
+    tests.
+  - `tests/enhanced.rs`: end-to-end tests against a mock upstream.
+- New enhanced apps implement `EnhancedApp` in `src/enhanced/`. Declare secrets with
+  `Field::Password` so they are never echoed back.
+- Update this README when a change is user-visible.
+
+## License
 
 rdash is MIT licensed (see [LICENSE](LICENSE)). It is a rebuild of
 [Heimdall](https://github.com/linuxserver/Heimdall) by Chris Hunt and contributors (MIT); the

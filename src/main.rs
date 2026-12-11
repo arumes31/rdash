@@ -31,7 +31,19 @@ async fn serve() -> anyhow::Result<()> {
         )
         .init();
     let listen = rdash::config::listen_addr();
-    let state = rdash::build_state(rdash::config::config_dir()).await?;
+    let config_dir = rdash::config::config_dir();
+    let state = rdash::build_state(&config_dir).await?;
+    let pw = std::env::var("RDASH_ADMIN_PASSWORD").ok();
+    match rdash::secure_fresh_admin(&state, pw).await? {
+        rdash::AdminSetup::InUse => {}
+        rdash::AdminSetup::File(file) => tracing::warn!(
+            "new database: the password of user admin is in {}",
+            file.display()
+        ),
+        rdash::AdminSetup::FromEnv => {
+            tracing::info!("new database: admin password set from RDASH_ADMIN_PASSWORD")
+        }
+    }
     let boot = state.clone();
     tokio::spawn(async move { rdash::enhanced::applist::refresh(&boot).await });
     let app = rdash::router(state);

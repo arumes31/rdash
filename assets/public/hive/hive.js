@@ -221,7 +221,7 @@
       var up = el('svg', { class: 'rdh-up', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H }, cell, true);
       var upl = el('polygon', { points: [[W / 2, 1.5], [W - 1.5, H / 4], [W - 1.5, H * 3 / 4], [W / 2, H - 1.5], [1.5, H * 3 / 4], [1.5, H / 4]].join(' '),
         pathLength: 100, 'stroke-dasharray': '0 100' }, up, true);
-      cells[a.id] = { link: link, dot: dot, info: info, live: lv, up: upl };
+      cells[a.id] = { cell: cell, link: link, dot: dot, info: info, live: lv, up: upl };
       detail(a);
     });
 
@@ -297,7 +297,24 @@
         .catch(function () {});
     });
   }
+  // Homepage search with the "tiles" provider filters apps, as it filters Heimdall's tiles: hexes
+  // that do not match fade out, so the honeycomb keeps its shape.
+  function filter() {
+    var q = document.querySelector('#search-container input[name=q]');
+    var p = document.querySelector('#search-container select[name=provider], #search-container input[name=provider]');
+    var s = q && p && p.value === 'tiles' ? q.value.toLowerCase() : '';
+    apps.forEach(function (a) {
+      var c = cells[a.id];
+      if (c) c.cell.classList.toggle('rdh-off', s !== '' && (a.title || '').toLowerCase().indexOf(s) < 0);
+    });
+  }
+  ['input', 'change'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      if (e.target.closest && e.target.closest('#search-container')) filter();
+    });
+  });
   build();
+  filter();
   poll();
   stats();
   setInterval(poll, 30000);
@@ -314,5 +331,5 @@
   tick();
   setInterval(tick, 1000);
   var rt;
-  window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (Math.abs(root.clientWidth - built) > 40) build(); }, 250); });
+  window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { if (Math.abs(root.clientWidth - built) > 40) { build(); filter(); } }, 250); });
 })();

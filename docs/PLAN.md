@@ -43,6 +43,11 @@ session, checked on every non-GET request (form `_token` or `X-CSRF-TOKEN` heade
 JS sends). The cookie is `Secure` when the request came over https (scheme or
 `X-Forwarded-Proto: https`). Login attempts are counted before the password is checked (5 per
 minute per user and address). No HSTS and no CORS header: those belong to the reverse proxy.
+Amended: logins expire 30 days after they were made, checked on the server, and logout revokes
+every login of that user through `/config/revoked-sessions.json` (the database stays untouched).
+A new database gets an admin password (`RDASH_ADMIN_PASSWORD`, else a random one in
+`/config/initial-admin-password`). GETs that change data refuse cross-site requests
+(`Sec-Fetch-Site`), since the CSRF token cannot guard them.
 
 **ADR-006 Enhanced apps.** Heimdall runs downloaded PHP classes for live stats; Rust cannot.
 Implement a native `EnhancedApp` trait and port the apps in use: Tautulli, Speedtest Tracker,

@@ -1,6 +1,6 @@
 # App replay
 
-Build: `sh /repo/compat/servers/run.sh rdash-compat-original-open '{port}'`
+Build: `sh /repo/compat/servers/run.sh rdash-compat-rdash-open '{port}'`
 
 Passed: 29/29
 

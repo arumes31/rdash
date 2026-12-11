@@ -3,10 +3,13 @@
 {% block content %}
 <div class="userlist">
 {%- for user in users %}
-    <a class="user" href="/userselect/{{ user.id }}">
-        <img class="user-img" src="{{ user.avatar_url() }}" />
-        {{ user.username }}
-    </a>
+    <form method="POST" action="/userselect/{{ user.id }}" style="display: contents">
+        <input type="hidden" name="_token" value="{{ page.csrf_token }}" autocomplete="off">
+        <button type="submit" class="user" style="font: inherit; cursor: pointer">
+            <img class="user-img" src="{{ user.avatar_url() }}" alt="" />
+            {{ user.username }}
+        </button>
+    </form>
 {%- endfor %}
 </div>
 

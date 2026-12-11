@@ -4649,6 +4649,7 @@ $.when($.ready).then(() => {
 		const id = current.data("id");
 		const tag = current.data("tag");
 		$.get(`${base}items/pintoggle/${id}/true/${tag}`, (data) => {
+			if ($("#sortable").data("reload-on-pin")) return location.reload();
 			const inner = $(data).filter("#sortable").html();
 			$("#sortable").html(inner);
 			current.toggleClass("active");
@@ -4958,11 +4959,14 @@ var APP_LOAD_URL = "appload";
 * @param {array} errors
 */
 var updateStatus = ({ item, errors }) => {
-	console.log(item, errors);
-	let statusLine;
-	if (errors.length === 0) statusLine = `<li class="success"><i class="fas fa-circle-check"></i> Imported: ${item.title} </li>`;
-	else statusLine = `<li class="fail"><i class="fas fa-circle-xmark"></i> Failed: ${item.title} - ${errors[0]} </li>`;
-	document.querySelector(".import-status").innerHTML += statusLine;
+	// rdash: built from DOM nodes and textContent; titles and errors come from the imported file.
+	const ok = errors.length === 0;
+	const line = document.createElement("li");
+	line.className = ok ? "success" : "fail";
+	const icon = document.createElement("i");
+	icon.className = ok ? "fas fa-circle-check" : "fas fa-circle-xmark";
+	line.append(icon, ok ? ` Imported: ${item.title} ` : ` Failed: ${item.title} - ${errors[0]} `);
+	document.querySelector(".import-status").append(line);
 };
 /**
 *
@@ -5141,6 +5145,9 @@ function createUpdateJob(container, queue) {
 		}, getQueueInterval(isDataOnly, isActive));
 	}).catch((error) => {
 		console.error(error);
+		if (queue) setTimeout(() => {
+			queue.push(createUpdateJob(container, queue));
+		}, REFRESH_INTERVAL_BIG);
 	});
 }
 var livestatContainers = getContainers();

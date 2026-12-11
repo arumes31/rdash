@@ -115,7 +115,7 @@
                   width: dimensions.width,
                   height: dimensions.height
                   {%- if !page.trianglify_seed.is_empty() %}
-                  , seed: '{{ page.trianglify_seed|safe }}'
+                  , seed: {{ page.trianglify_seed_js()|safe }}
                   {%- endif %}
                });
                target.style['background-image'] = 'url(' + pattern.png() + ')';

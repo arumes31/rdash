@@ -357,6 +357,12 @@ async fn test_config_messages() {
         post(stored).await.1,
         "Successfully communicated with the API"
     );
+    // The stored password is only used for the URL it was stored for (the same mock, written differently).
+    let moved = format!(
+        "data[url]={}&data[username]=admin&data[password]=&data[id]=7&data[type]={PORTAINER}",
+        enc(&format!("{up}/"))
+    );
+    assert_eq!(post(moved).await.1, "Invalid credentials");
 
     let unknown = post("data[type]=nope".into()).await;
     assert_eq!(unknown.0, StatusCode::NOT_FOUND);
@@ -438,7 +444,7 @@ async fn appload_returns_what_the_item_form_reads() {
         "https://appslist.heimdall.site/icons/tautulli.png"
     );
     let appvalue: Value = serde_json::from_str(v["appvalue"].as_str().unwrap()).unwrap();
-    assert_eq!(appvalue["apikey"], "k");
+    assert!(appvalue.get("apikey").is_none(), "api key leaked");
     assert!(appvalue.get("password").is_none(), "password leaked");
     assert!(!body.contains("secret"));
 

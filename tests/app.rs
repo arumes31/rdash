@@ -43,6 +43,19 @@ impl App {
         }
     }
 
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    async fn tiles() -> App {
+        let dir = TempDir::new().unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.hive = false;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+        App {
+            dir,
+            router,
+            cookie: None,
+        }
+    }
+
     async fn db(&self) -> SqlitePool {
         SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -230,7 +243,7 @@ async fn schema_equals_heimdall() {
 
 #[tokio::test]
 async fn dashboard_renders_items_with_heimdall_dom() {
-    let mut app = App::new().await;
+    let mut app = App::tiles().await;
     let db = app.db().await;
     insert_item(&db, 1, "Test App", "#161b1f", "").await;
     insert_item(
@@ -353,9 +366,134 @@ async fn login_with_laravel_bcrypt_hash() {
     let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
     let fresh = body[start..start + 40].to_string();
 
+    // A copy of the logged-in cookie (another browser, a stolen cookie) dies with the logout.
+    let copied = app.cookie.clone();
     let res = app.post_form("/logout", &format!("_token={fresh}")).await;
     assert_eq!(res.location(), "/");
     assert_eq!(app.get("/").await.location(), "/login");
+    app.cookie = copied;
+    assert_eq!(app.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn cross_site_get_mutations_are_refused() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "One", "#000", "").await;
+    let get = |site: &str| {
+        Request::get("/items/unpin/1")
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.send(get("cross-site")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.send(get("same-site")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(app.send(get("same-origin")).await.status, StatusCode::FOUND);
+    // Pages that change nothing still open from links on other sites.
+    let page = Request::get("/")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.send(page).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn untouched_admin_gets_a_password_in_a_private_file() {
+    use rdash::AdminSetup;
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    let AdminSetup::File(file) = rdash::secure_fresh_admin(&state, None).await.unwrap() else {
+        panic!("expected a password file");
+    };
+    let pw = std::fs::read_to_string(&file).unwrap();
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password(pw.trim()));
+    assert!(pw.trim().len() >= 20);
+    // Once it has a password, later starts leave it alone.
+    let again = rdash::secure_fresh_admin(&state, None).await.unwrap();
+    assert_eq!(again, AdminSetup::InUse);
+
+    // An explicit password (here: whatever the temp dir is called) is used as given, without a file.
+    let dir = TempDir::new().unwrap();
+    let chosen = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    let setup = rdash::secure_fresh_admin(&state, Some(chosen.clone()));
+    assert_eq!(setup.await.unwrap(), AdminSetup::FromEnv);
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password(&chosen));
+
+    // A database in use (a passwordless Heimdall with apps) is never changed.
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    insert_item(&state.db, 1, "One", "#000", "").await;
+    assert_eq!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::InUse
+    );
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(!user.has_password());
+
+    // When the file cannot be published (a directory in its place), the password is undone, so a
+    // later start publishes one instead of leaving nobody able to log in.
+    let dir = TempDir::new().unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    std::fs::create_dir(dir.path().join("initial-admin-password")).unwrap();
+    assert!(rdash::secure_fresh_admin(&state, None).await.is_err());
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(!user.has_password());
+    std::fs::remove_dir(dir.path().join("initial-admin-password")).unwrap();
+    assert!(matches!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::File(_)
+    ));
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("initial-admin-password."))
+            .count(),
+        0,
+        "no temp file left"
+    );
+
+    // An empty database file (an interrupted restore) counts as new.
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("www")).unwrap();
+    std::fs::write(dir.path().join("www/app.sqlite"), b"").unwrap();
+    let state = rdash::build_state(dir.path()).await.unwrap();
+    assert!(matches!(
+        rdash::secure_fresh_admin(&state, None).await.unwrap(),
+        AdminSetup::File(_)
+    ));
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers() {
+    let mut app = App::new().await;
+    let res = app.get("/").await;
+    let h = |k: &str| {
+        res.headers
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
+    assert_eq!(h("x-frame-options"), "SAMEORIGIN");
+    assert_eq!(h("content-security-policy"), "frame-ancestors 'self'");
+    assert_eq!(h("x-content-type-options"), "nosniff");
 }
 
 #[tokio::test]
@@ -490,11 +628,29 @@ async fn userselect_and_autologin() {
     let res = app.get("/userselect").await;
     assert!(
         res.body
-            .contains(r#"<a class="user" href="/userselect/2">"#)
+            .contains(r#"<form method="POST" action="/userselect/2""#)
     );
-    assert_eq!(app.get("/userselect/2").await.location(), "/");
+    // A plain link (GET) changes nothing; the switch is a POST with the CSRF token.
+    assert_eq!(app.get("/userselect/2").await.location(), "/userselect");
+    assert_eq!(
+        app.post_form("/userselect/2", "").await.status.as_u16(),
+        419
+    );
+    let token = app.csrf().await;
+    let switch = |id: i64| format!("/userselect/{id}");
+    assert_eq!(
+        app.post_form(&switch(2), &format!("_token={token}"))
+            .await
+            .location(),
+        "/"
+    );
     assert_eq!(app.get("/").await.location(), "/login");
-    assert_eq!(app.get("/userselect/9").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.post_form(&switch(9), &format!("_token={token}"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
 
     assert_eq!(app.get("/autologin/uuid-1").await.location(), "/");
     let res = app.get("/").await;
@@ -561,7 +717,8 @@ async fn health_matches_heimdall_and_is_rate_limited() {
     insert_item(&app.db().await, 1, "One", "#000", "").await;
     let res = app.get("/health").await;
     assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.body, r#"{"status":"ok","items":1,"users":1}"#);
+    // Outside the container (no loopback peer): no counts.
+    assert_eq!(res.body, r#"{"status":"ok"}"#);
     for _ in 0..29 {
         assert_eq!(app.get("/health").await.status, StatusCode::OK);
     }

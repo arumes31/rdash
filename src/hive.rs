@@ -1,4 +1,4 @@
-//! Honeycomb dashboard (`RDASH_LAYOUT=hive`): the pinned apps grouped by their first tag, drawn by
+//! Honeycomb dashboard (the default; `RDASH_LAYOUT=tiles` turns it off): the pinned apps grouped by their first tag, drawn by
 //! `assets/public/hive/hive.js` from a JSON island in the page.
 
 use std::collections::HashMap;
@@ -12,9 +12,9 @@ use crate::view::TileBuilder;
 /// Apps without a category tag land here.
 const OTHER: &str = "Other";
 
-/// The dashboard is drawn as a honeycomb instead of Heimdall's tiles.
+/// The dashboard is drawn as a honeycomb (the default); `RDASH_LAYOUT=tiles` keeps Heimdall's tiles.
 pub fn enabled() -> bool {
-    std::env::var("RDASH_LAYOUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("hive"))
+    std::env::var("RDASH_LAYOUT").map_or(true, |v| !v.trim().eq_ignore_ascii_case("tiles"))
 }
 
 #[derive(Serialize)]
@@ -48,7 +48,8 @@ pub async fn tags(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<(i64, Str
 
 /// The page's JSON island: categories in tag order (only those in use, `Other` last) and the apps.
 /// Every `<` is escaped (`<`), so the JSON cannot close or confuse the surrounding `<script>`.
-pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)]) -> String {
+/// `stats`: the visitor may load live stats, so enhanced apps are marked `live`.
+pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)], stats: bool) -> String {
     let order: HashMap<i64, usize> = tags
         .iter()
         .enumerate()
@@ -88,7 +89,7 @@ pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)]) -> Strin
                 target: tile.target,
                 icon: tile.icon_url,
                 cat: index(c),
-                live: tile.livestats.is_some(),
+                live: stats && tile.livestats.is_some(),
             }
         })
         .collect();
@@ -141,7 +142,7 @@ mod tests {
             tags: by_item,
         };
         let apps = [item(1, "Vault</script>"), item(2, "Plex"), item(3, "Loose")];
-        let out = json(&apps, &tiles, &tags);
+        let out = json(&apps, &tiles, &tags, true);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["apps"][0]["title"], "Vault</script>");
         assert_eq!(v["cats"], serde_json::json!(["Media", "Security", "Other"]));

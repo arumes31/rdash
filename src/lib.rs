@@ -40,9 +40,14 @@ pub async fn build_app(config_dir: impl AsRef<Path>) -> anyhow::Result<Router> {
 
 /// The shared state for a config directory (opens/creates the database).
 pub async fn build_state(config_dir: impl AsRef<Path>) -> anyhow::Result<AppState> {
+    build_state_with(Config::new(config_dir)).await
+}
+
+/// The shared state for a given config (tests pick the layout here instead of via the environment).
+pub async fn build_state_with(config: Config) -> anyhow::Result<AppState> {
     init_tls();
-    let config = Config::new(config_dir);
     let db = db::open(&config.db_path()).await?;
+    let revoked = auth::Revoked::load(config.config_dir.join("revoked-sessions.json"));
     Ok(AppState {
         db,
         cookie_key: load_or_create_key(&config.key_path())?,
@@ -54,6 +59,7 @@ pub async fn build_state(config_dir: impl AsRef<Path>) -> anyhow::Result<AppStat
             .build()?,
         limiter: Default::default(),
         apps: Default::default(),
+        revoked: Arc::new(revoked),
     })
 }
 
@@ -72,10 +78,113 @@ pub fn router(state: AppState) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache, private"),
         ));
+    let set =
+        |name, value| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
     Router::new()
         .merge(assets::routes().with_state(state))
         .fallback_service(app)
+        // No framing by other sites (clickjacking), no MIME sniffing, no full URLs to linked apps.
+        // A script CSP is left out: Heimdall's pages and custom JS rely on inline scripts.
+        .layer(set(header::X_FRAME_OPTIONS, "SAMEORIGIN"))
+        .layer(set(
+            header::CONTENT_SECURITY_POLICY,
+            "frame-ancestors 'self'",
+        ))
+        .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(set(header::REFERRER_POLICY, "same-origin"))
         .layer(TraceLayer::new_for_http())
+}
+
+/// What [`secure_fresh_admin`] did.
+#[derive(Debug, PartialEq)]
+pub enum AdminSetup {
+    /// The database is in use (more users, a password, or any item): nothing changed.
+    InUse,
+    /// The password came from `RDASH_ADMIN_PASSWORD`.
+    FromEnv,
+    /// A random password was written to this owner-only file.
+    File(std::path::PathBuf),
+}
+
+/// An untouched database (only the seeded `admin`, still without a password, and no items) gets an
+/// admin password, so nobody who reaches a new instance can manage it. Checked on every start, so an
+/// empty database file or a start that died after creating the schema is covered too.
+/// `RDASH_ADMIN_PASSWORD` sets it; otherwise a random one goes to `<config>/initial-admin-password`
+/// (owner-only), never to the log.
+pub async fn secure_fresh_admin(
+    state: &AppState,
+    password: Option<String>,
+) -> anyhow::Result<AdminSetup> {
+    let untouched: bool = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM users) = 1 \
+         AND EXISTS(SELECT 1 FROM users WHERE id = 1 AND password IS NULL) \
+         AND NOT EXISTS(SELECT 1 FROM items WHERE id != 0)",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    if !untouched {
+        return Ok(AdminSetup::InUse);
+    }
+    let (password, setup) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => (p, AdminSetup::FromEnv),
+        None => (
+            auth::random_token()[..24].to_string(),
+            AdminSetup::File(state.config.config_dir.join("initial-admin-password")),
+        ),
+    };
+    let hash = tokio::task::spawn_blocking({
+        let p = password.clone();
+        move || db::users::hash_password(&p)
+    })
+    .await??;
+    // The file is written first (a password nobody can read must never reach the database) and
+    // goes live only if this start set the password: two starts at once cannot leave a file that
+    // does not match.
+    let tmp = state
+        .config
+        .config_dir
+        .join(format!("initial-admin-password.{}", auth::random_token()));
+    if matches!(setup, AdminSetup::File(_)) {
+        write_private(&tmp, format!("{password}\n").as_bytes())
+            .with_context(|| format!("writing {}", tmp.display()))?;
+    }
+    let set = sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
+        .bind(&hash)
+        .execute(&state.db)
+        .await;
+    let set = match set {
+        Ok(r) => r.rows_affected() == 1,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    };
+    if !set {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(AdminSetup::InUse);
+    }
+    if let AdminSetup::File(path) = &setup
+        && let Err(e) = std::fs::rename(&tmp, path)
+    {
+        // Unpublished, the password is lost: undo it (only if still ours), so the next start retries.
+        // The temp file goes only once the undo worked; until then it is the password's only copy.
+        let undo = sqlx::query("UPDATE users SET password = NULL WHERE id = 1 AND password = ?")
+            .bind(&hash)
+            .execute(&state.db)
+            .await;
+        let err = anyhow::Error::new(e).context(format!("writing {}", path.display()));
+        return Err(match undo {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                err
+            }
+            Err(u) => err.context(format!(
+                "undoing the admin password failed ({u}); it is in {}",
+                tmp.display()
+            )),
+        });
+    }
+    Ok(setup)
 }
 
 /// The cookie encryption key in `<config>/rdash.key`, generated on first start.
@@ -108,7 +217,7 @@ fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
@@ -120,6 +229,6 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, data)
 }

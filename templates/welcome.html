@@ -23,7 +23,7 @@
                     </div>
 
     </div>
-        <div id="sortable">
+        <div id="sortable"{% if reload_on_pin %} data-reload-on-pin="1"{% endif %}>
 {% let add = sortable.add %}{% include "add.html" %}
         </div>
     {%- endif %}

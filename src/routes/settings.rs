@@ -142,7 +142,10 @@ async fn list_value(
                 None => t("app.options.none"),
             }
         }
-        _ => t(value.unwrap_or("")),
+        // System values (support/donate links) are rdash's own markup, and nobody can edit them;
+        // textareas are escaped by the template. Other user text is shown as text, never markup.
+        _ if s.system || s.setting_type == "textarea" => t(value.unwrap_or("")),
+        _ => esc(&t(value.unwrap_or(""))),
     })
 }
 

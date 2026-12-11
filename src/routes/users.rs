@@ -131,10 +131,14 @@ async fn validate(state: &AppState, form: &Input, id: Option<i64>) -> anyhow::Re
         }
         _ => {}
     }
-    if let Some(p) = form.get("password")
-        && form.get("password_confirmation") != Some(p)
-    {
-        errors.push("The password field confirmation does not match.".into());
+    if let Some(p) = form.get("password") {
+        // Not in Heimdall: a new password needs 8 characters (Laravel's `min:8` message).
+        if p.chars().count() < 8 {
+            errors.push("The password field must be at least 8 characters.".into());
+        }
+        if form.get("password_confirmation") != Some(p) {
+            errors.push("The password field confirmation does not match.".into());
+        }
     }
     let mut file_errors = vec![];
     validate_file(form, true, &mut file_errors);
@@ -183,8 +187,10 @@ async fn input<'a>(
         None => None,
     };
     let autologin = if truthy(form.get("autologin_allow")) {
+        // A new password also gets a new autologin link: the old link must not outlive it.
         Some(
             existing
+                .filter(|_| form.get("password").is_none())
                 .and_then(|u| u.autologin.clone())
                 .unwrap_or_else(uuid_v4),
         )
@@ -262,7 +268,9 @@ async fn destroy(
     if id == 1 {
         return Ok(StatusCode::OK.into_response());
     }
-    users::delete(&state.db, id).await?;
+    for file in users::delete(&state.db, id).await? {
+        uploads::remove_stored(&state.config, &file).await;
+    }
     let lang = view::language(&state, &session).await?;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.user_deleted"));
     Ok(view::redirect("/"))

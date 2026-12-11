@@ -359,17 +359,23 @@ async fn store_logic(
     }
 
     let mut config = check_config(input.map.get("config"));
-    // An edit form does not send the stored password back: keep it. Heimdall's JS shows
-    // "*****" as a mask and clears it on submit; treat a mask that slipped through the same.
-    if let (Some(item), Some(Value::Object(c))) = (existing, config.as_mut())
-        && (matches!(c.get("password"), Some(Value::Null))
-            || matches!(c.get("password"), Some(Value::String(p)) if p == "*****"))
-    {
-        let stored = item
-            .config()
-            .and_then(|s| s.get("password").cloned())
-            .unwrap_or(Value::Null);
-        c.insert("password".into(), stored);
+    // An edit form does not send stored secrets back: keep them. Heimdall's JS shows "*****" as a
+    // password mask and clears it on submit; treat a mask that slipped through the same.
+    // Only while the app URL stays the same: a moved item must not send them to the new host.
+    if let (Some(item), Some(Value::Object(c))) = (existing, config.as_mut()) {
+        let old = crate::enhanced::item_config(item);
+        let same_host =
+            old.get("url").map(view::php_string) == Some(crate::enhanced::destination(c, &it.url));
+        for (k, v) in c.iter_mut() {
+            let blank = v.is_null() || v.as_str() == Some("*****");
+            if blank && crate::enhanced::is_secret(k) {
+                *v = old
+                    .get(k)
+                    .filter(|_| same_host)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+        }
     }
     it.class = match (appid.as_deref(), &application) {
         (Some(a), Some(app)) if a != "null" => app.class.clone(),
@@ -382,7 +388,18 @@ async fn store_logic(
             if !input.has("config")
                 && (item.appid == it.appid || (item.class.is_some() && item.class == it.class)) =>
         {
-            item.description.clone()
+            // ...without its password once the item points somewhere else.
+            match item.config() {
+                Some(Value::Object(c))
+                    if crate::enhanced::destination(&c, &it.url)
+                        != crate::enhanced::destination(&c, &item.url) =>
+                {
+                    item.description
+                        .as_deref()
+                        .map(crate::enhanced::strip_password)
+                }
+                _ => item.description.clone(),
+            }
         }
         _ => config.map(|c| php_json(&c)),
     };
@@ -925,6 +942,7 @@ async fn set_order(
         Some(v) => vec![v.clone()],
     };
     let ids = ids.iter().filter(|v| !v.is_null());
+    let mut order = Vec::new();
     for (o, v) in ids.enumerate() {
         let id = match v {
             Value::Number(n) => n.as_i64(),
@@ -934,9 +952,15 @@ async fn set_order(
         if let Some(id) = id
             && items::find(&state.db, user.id, id).await?.is_some()
         {
-            items::set_order(&state.db, id, o as i64).await?;
+            order.push((id, o as i64));
         }
     }
+    // One transaction: an interrupted or concurrent reorder never leaves a half-written order.
+    let mut tx = state.db.begin().await?;
+    for (id, o) in order {
+        items::set_order(&mut *tx, id, o).await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -1099,8 +1123,20 @@ async fn search_items(
 
 async fn autocomplete(
     State(state): State<AppState>,
+    connect: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    // Public and each call reaches the search provider: 120 per minute per client.
+    let ip = connect
+        .map(|c| auth::client_ip(c.0.0.ip(), &headers).to_string())
+        .unwrap_or_default();
+    if !state
+        .limiter
+        .hit(&format!("autocomplete|{ip}"), 120, Duration::from_secs(60))
+    {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too Many Attempts.").into_response();
+    }
     let empty = || axum::Json(Value::Array(vec![])).into_response();
     let Some(query) = q.get("q").filter(|s| !s.trim().is_empty()) else {
         return empty();

@@ -48,6 +48,19 @@ impl App {
         }
     }
 
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    async fn tiles() -> App {
+        let dir = TempDir::new().unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.hive = false;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+        App {
+            dir,
+            router,
+            cookie: None,
+        }
+    }
+
     async fn db(&self) -> SqlitePool {
         SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -167,7 +180,7 @@ async fn insert_tag(db: &SqlitePool, id: i64, title: &str, slug: &str) {
 
 #[tokio::test]
 async fn create_item_with_uploaded_png_appears_on_dashboard() {
-    let mut app = App::new().await;
+    let mut app = App::tiles().await;
     let token = app.csrf().await;
     let res = app
         .post_multipart(
@@ -359,7 +372,7 @@ async fn update_with_tags() {
         .post_form(
             "/items/10",
             &format!(
-                "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+                "_token={token}&_method=PATCH&title=New+Title&url=https://example.test&pinned=0\
                  &tags[]=0&tags[]={tag_id}&tags[]=999&config[enabled]=1&config[password]="
             ),
         )
@@ -385,7 +398,7 @@ async fn update_with_tags() {
     app.post_form(
         "/items/10",
         &format!(
-            "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+            "_token={token}&_method=PATCH&title=New+Title&url=https://example.test&pinned=0\
              &tags[]=0&tags[]={tag_id}&config[enabled]=1&config[password]=*****"
         ),
     )
@@ -395,6 +408,37 @@ async fn update_with_tags() {
         .await
         .unwrap();
     assert_eq!(desc, r#"{"enabled":"1","password":"s3cret"}"#);
+    // A new app URL drops the stored password: it must never be sent to another host.
+    app.post_form(
+        "/items/10",
+        &format!(
+            "_token={token}&_method=PATCH&title=New+Title&url=https://new.test&pinned=0\
+             &tags[]=0&tags[]={tag_id}&config[enabled]=1&config[password]="
+        ),
+    )
+    .await;
+    let desc: String = sqlx::query_scalar("SELECT description FROM items WHERE id = 10")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!desc.contains("s3cret"), "{desc}");
+    // The same when the form sends no config at all and the stored one is kept.
+    sqlx::query("UPDATE items SET url = 'https://example.test', description = '{\"password\":\"s3cret\",\"apikey\":\"k\",\"enabled\":\"1\"}' WHERE id = 10")
+        .execute(&db)
+        .await
+        .unwrap();
+    app.post_form(
+        "/items/10",
+        &format!(
+            "_token={token}&_method=PATCH&title=New+Title&url=https://elsewhere.test&pinned=0&tags[]=0&tags[]={tag_id}"
+        ),
+    )
+    .await;
+    let desc: String = sqlx::query_scalar("SELECT description FROM items WHERE id = 10")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(desc, r#"{"enabled":"1"}"#);
     let tags: Vec<i64> =
         sqlx::query_scalar("SELECT tag_id FROM item_tag WHERE item_id = 10 ORDER BY tag_id")
             .fetch_all(&db)
@@ -849,4 +893,72 @@ async fn api_import_validates_before_creating_tags_and_reads_json_token() {
     let item = serde_json::json!({"_token": "nope", "title": "J", "url": "https://j.test"});
     let res = post_json(&mut app, "/api/item", item, None).await;
     assert_eq!(res.status.as_u16(), 419);
+}
+
+#[tokio::test]
+async fn cross_site_posts_to_token_free_routes_are_refused() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_item(&db, 1, "A", true, 0).await;
+    for uri in ["/order", "/appload", "/test_config"] {
+        let req = Request::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::from("order%5B%5D=1"))
+            .unwrap();
+        assert_eq!(app.send(req).await.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn another_users_items_are_out_of_reach() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query("INSERT INTO users (id, username, email) VALUES (2, 'kid', 'k@x.test')")
+        .execute(&db)
+        .await
+        .unwrap();
+    insert_item(&db, 5, "Theirs", true, 0).await;
+    sqlx::query("UPDATE items SET user_id = 2 WHERE id = 5")
+        .execute(&db)
+        .await
+        .unwrap();
+    // The session is user 1 (admin): every way to read or change item 5 finds nothing.
+    for uri in ["/items/5/edit", "/api/item/5", "/api/item/5/edit"] {
+        let res = app.get(uri).await;
+        assert!(!res.body.contains("Theirs"), "{uri} leaked the item");
+        assert_ne!(res.status, StatusCode::OK, "{uri}");
+    }
+    let token = app.csrf().await;
+    app.post_form(
+        "/items/5",
+        &format!("_token={token}&_method=PATCH&title=Mine&url=https%3A%2F%2Fevil.test"),
+    )
+    .await;
+    app.post_form("/items/5", &format!("_token={token}&_method=DELETE"))
+        .await;
+    app.get("/items/pintoggle/5").await;
+    let (title, deleted, pinned, user): (String, Option<String>, bool, i64) =
+        sqlx::query_as("SELECT title, deleted_at, pinned, user_id FROM items WHERE id = 5")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        (title.as_str(), deleted, pinned, user),
+        ("Theirs", None, true, 2)
+    );
+}
+
+#[tokio::test]
+async fn redirects_back_never_leave_the_site() {
+    let mut app = App::new().await;
+    let token = app.csrf().await;
+    let req = Request::post("/items")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("referer", "https://dash.example.test//evil.example/x")
+        .body(Body::from(format!("_token={token}")))
+        .unwrap();
+    let res = app.send(req).await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert_eq!(res.location(), "/");
 }
