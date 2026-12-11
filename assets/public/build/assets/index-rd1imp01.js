@@ -4649,6 +4649,7 @@ $.when($.ready).then(() => {
 		const id = current.data("id");
 		const tag = current.data("tag");
 		$.get(`${base}items/pintoggle/${id}/true/${tag}`, (data) => {
+			if ($("#sortable").data("reload-on-pin")) return location.reload();
 			const inner = $(data).filter("#sortable").html();
 			$("#sortable").html(inner);
 			current.toggleClass("active");
@@ -5144,6 +5145,9 @@ function createUpdateJob(container, queue) {
 		}, getQueueInterval(isDataOnly, isActive));
 	}).catch((error) => {
 		console.error(error);
+		if (queue) setTimeout(() => {
+			queue.push(createUpdateJob(container, queue));
+		}, REFRESH_INTERVAL_BIG);
 	});
 }
 var livestatContainers = getContainers();

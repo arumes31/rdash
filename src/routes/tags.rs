@@ -315,6 +315,7 @@ async fn show(
         sortable,
         uptime: crate::uptime::configured().is_some(),
         hive: None,
+        reload_on_pin: false,
         page,
     }))
 }

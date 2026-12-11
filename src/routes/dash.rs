@@ -136,6 +136,7 @@ async fn dash(
         no_apps,
         sortable,
         uptime: crate::uptime::configured().is_some(),
+        reload_on_pin: hive_on && hive.is_none(),
         hive,
         page,
     };

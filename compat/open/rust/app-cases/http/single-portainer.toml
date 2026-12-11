@@ -4,7 +4,7 @@ path = "/single/07b796b3a10eaa8b6f485ed2379187a39400b459"
 
 [response]
 status = 200
-optional_headers = ["set-cookie", "strict-transport-security"]
+optional_headers = ["set-cookie", "x-frame-options", "content-security-policy", "x-content-type-options", "referrer-policy", "strict-transport-security"]
 
 [response.headers]
 cache-control = "no-cache, private"

@@ -137,15 +137,35 @@ pub async fn secure_fresh_admin(
         move || db::users::hash_password(&p)
     })
     .await??;
-    if let AdminSetup::File(path) = &setup {
-        let _ = std::fs::remove_file(path);
-        write_private(path, format!("{password}\n").as_bytes())
-            .with_context(|| format!("writing {}", path.display()))?;
+    // The file is written first (a password nobody can read must never reach the database) and
+    // goes live only if this start set the password: two starts at once cannot leave a file that
+    // does not match.
+    let tmp = state
+        .config
+        .config_dir
+        .join(format!("initial-admin-password.{}", auth::random_token()));
+    if matches!(setup, AdminSetup::File(_)) {
+        write_private(&tmp, format!("{password}\n").as_bytes())
+            .with_context(|| format!("writing {}", tmp.display()))?;
     }
-    sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
+    let set = sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
         .bind(hash)
         .execute(&state.db)
-        .await?;
+        .await;
+    let set = match set {
+        Ok(r) => r.rows_affected() == 1,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    };
+    if !set {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(AdminSetup::InUse);
+    }
+    if let AdminSetup::File(path) = &setup {
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    }
     Ok(setup)
 }
 

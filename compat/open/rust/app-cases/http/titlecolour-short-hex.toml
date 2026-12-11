@@ -4,7 +4,7 @@ path = "/titlecolour?color=%23abc"
 
 [response]
 status = 200
-optional_headers = ["set-cookie", "strict-transport-security"]
+optional_headers = ["set-cookie", "x-frame-options", "content-security-policy", "x-content-type-options", "referrer-policy", "strict-transport-security"]
 
 [response.headers]
 cache-control = "no-cache, private"

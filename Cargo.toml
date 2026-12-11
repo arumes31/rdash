@@ -32,3 +32,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 [dev-dependencies]
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
+
+# Password hashing is deliberately slow; unoptimised it takes seconds per login in tests.
+[profile.dev.package.bcrypt]
+opt-level = 3
+[profile.dev.package.blowfish]
+opt-level = 3

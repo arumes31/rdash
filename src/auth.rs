@@ -2,6 +2,7 @@
 //! login/logout/userselect/autologin routes (Heimdall's LoginController and
 //! UserController::selectUser, CheckAllowed middleware).
 
+use anyhow::Context;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -103,18 +104,18 @@ impl Revoked {
         issued > before && now_ms() - issued < SESSION_MAX_AGE_MS
     }
 
-    /// Ends every login of `user` made until now.
-    fn revoke(&self, user: i64) {
-        let json = {
-            let mut b = self.before.lock().unwrap();
-            b.insert(user, now_ms());
-            serde_json::to_vec(&*b).unwrap_or_default()
+    /// Ends every login of `user` made until now. The file is written under the lock, so a stale
+    /// snapshot never replaces a newer one. On error the revocation still holds in memory and is
+    /// saved with the next one.
+    fn revoke(&self, user: i64) -> std::io::Result<()> {
+        let mut b = self.before.lock().unwrap();
+        b.insert(user, now_ms());
+        let Some(path) = &self.path else {
+            return Ok(());
         };
-        let Some(path) = &self.path else { return };
         let tmp = path.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)) {
-            tracing::warn!("saving {}: {e}", path.display());
-        }
+        std::fs::write(&tmp, serde_json::to_vec(&*b)?)?;
+        std::fs::rename(&tmp, path)
     }
 }
 
@@ -685,12 +686,16 @@ async fn login(
 }
 
 /// Also ends the user's other logins (other browsers, copied cookies).
-async fn logout(State(state): State<AppState>, session: Session) -> Response {
+async fn logout(State(state): State<AppState>, session: Session) -> Result<Response, AppError> {
+    // Only a revocation on disk survives a restart: until it is saved, the logout has failed.
     if let Some(user) = session.auth_user_id() {
-        state.revoked.revoke(user);
+        state
+            .revoked
+            .revoke(user)
+            .context("saving revoked-sessions.json")?;
     }
     session.invalidate();
-    view::redirect("/")
+    Ok(view::redirect("/"))
 }
 
 async fn select_user(

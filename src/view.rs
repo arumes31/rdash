@@ -430,6 +430,9 @@ pub struct DashTemplate {
     pub uptime: bool,
     /// Honeycomb layout: the JSON island for `hive.js` instead of the tiles.
     pub hive: Option<String>,
+    /// Honeycomb mode on an empty dashboard: pinning the first app reloads into the honeycomb
+    /// instead of inserting classic tiles.
+    pub reload_on_pin: bool,
 }
 
 #[derive(Template)]

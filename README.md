@@ -116,10 +116,10 @@ services:
       - "8080:80"
     volumes:
       - ./config:/config
-    environment:
-      # Optional: up/down status and uptime rings from ruptime
-      # RDASH_RUPTIME_URL: http://ruptime:3001
-      # RDASH_RUPTIME_API_KEY: <ruptime API key>
+    # Optional: up/down status and uptime rings from ruptime
+    # environment:
+    #   RDASH_RUPTIME_URL: http://ruptime:3001
+    #   RDASH_RUPTIME_API_KEY: <ruptime API key>
     restart: unless-stopped
 ```
 

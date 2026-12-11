@@ -371,11 +371,18 @@ async fn settings_round_trip_into_setting_user() {
         .await;
     assert_eq!(res.location, "/settings");
     assert_eq!(app.uservalue(13).await.as_deref(), Some("seed<1"));
+    let list = app.get("/settings").await.body;
+    assert!(list.contains("You have successfully edited this setting"));
+    // User text is shown as text; the system support links stay links.
+    assert!(list.contains("seed&lt;1") && !list.contains("seed<1"));
+    assert!(list.contains(r#"<a rel="noopener" target="_blank" href="https://discord.gg/"#));
+    // Textareas are escaped once, by the template.
+    app.post("/settings/edit/11", "_method=PATCH&value=a+%3E+b+%26%26+c")
+        .await;
+    let list = app.get("/settings").await.body;
     assert!(
-        app.get("/settings")
-            .await
-            .body
-            .contains("You have successfully edited this setting")
+        list.contains("<pre>a &#62; b &#38;&#38; c</pre>"),
+        "custom JS escaped once"
     );
     // boolean (hidden 0 then checkbox 1)
     app.post("/settings/edit/3", "_method=PATCH&value=0&value=1")
