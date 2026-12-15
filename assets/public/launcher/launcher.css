@@ -13,10 +13,10 @@
   box-sizing: border-box; width: 100%; margin: 0; padding: 32px 64px 48px;
   color: var(--rdl-ink); font: 15px/1.4 var(--rdl-body);
 }
-/* Plain page behind the launcher, body included so no grey shows below a short page;
-   !important beats the inline background-image of the settings. */
+/* Plain page behind the launcher, body included so no grey shows below a short page. */
 html:has(.rd-launcher), body:has(.rd-launcher) { background: oklch(12.5% 0.008 55); }
-#app:has(.rd-launcher) { background: oklch(12.5% 0.008 55) !important; overflow-x: clip; min-height: 100vh; }
+/* !important beats the inline background-image of the settings on #app. */
+#app:has(.rd-launcher) { background: oklch(12.5% 0.008 55) !important; overflow-x: clip; }
 .rdl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 28px; }
 .rdl-head h1 { margin: 0; font: 200 48px/1 var(--rdl-display); letter-spacing: -0.005em; font-variant-numeric: tabular-nums; color: var(--rdl-ink); }
 .rdl-head p { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--rdl-muted); }
