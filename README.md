@@ -59,7 +59,8 @@ Heimdall's app list.</sub>
 - **Everything Heimdall's dashboard does.** Tiles, tags (as folders, tags or categories),
   pinning and drag-and-drop order, search providers, background images, custom CSS/JS, multiple
   users with optional passwords, a public front page, autologin links, import/export and all of
-  Heimdall's languages. Set `RDASH_LAYOUT=tiles` for Heimdall's original tile layout.
+  Heimdall's languages. The default dashboard is a launcher; set `RDASH_LAYOUT=hive` for the
+  honeycomb or `RDASH_LAYOUT=tiles` for Heimdall's original tile layout.
 - **Your existing data, untouched.** rdash reads and writes Heimdall's `app.sqlite` as it is: no
   schema changes, no migrations. You can switch back at any time.
 - **Live stats** for the [enhanced apps](#enhanced-apps), built into rdash instead of downloaded
@@ -146,7 +147,7 @@ backup if you want to undo changes made while rdash ran, then start it again.
 |---|---|---|
 | `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
 | `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
-| `RDASH_LAYOUT` | honeycomb | `tiles` keeps Heimdall's tile layout instead of the honeycomb |
+| `RDASH_LAYOUT` | launcher | `hive` draws the honeycomb, `tiles` keeps Heimdall's tile layout |
 | `RDASH_ADMIN_PASSWORD` | unset | Password for `admin` on a **new** database. Unset: a random one is written to `$RDASH_CONFIG/initial-admin-password` (owner-only) |
 | `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`) |
 | `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled). Only sent to ruptime, never to the browser |
@@ -169,7 +170,17 @@ as in Heimdall.
 - **The application list** ships with the binary and is refreshed from `appslist.heimdall.site`
   on start and by "Update app list".
 
-### Honeycomb dashboard
+### Launcher dashboard (default)
+
+- Large app icons under their category (the first tag of each app, in tag order; apps without a
+  tag go to *Other*), on a warm black page with Sofia Sans Extra Condensed and Barlow, both hosted
+  in rdash.
+- With ruptime, the head counts the apps that are up, down and not monitored; an app that is down,
+  pending or in maintenance gets a coloured outline and a word on its tile, and every tile's
+  tooltip has its uptime and ping. Enhanced apps show their live stats under the name.
+- The homepage search with the *tiles* provider fades out apps that do not match.
+
+### Honeycomb dashboard (`RDASH_LAYOUT=hive`)
 
 - Each app belongs to the category of its first tag (in tag order); apps without a tag go to
   *Other*. Categories get colours that fit their names: media purple, security red, network teal

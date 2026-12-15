@@ -142,6 +142,7 @@ async fn dash(
         uptime: crate::uptime::configured().is_some(),
         reload_on_pin: hive_on && hive.is_none(),
         hive,
+        launcher: state.config.launcher,
         page,
     };
     Ok(view::render(&tpl))

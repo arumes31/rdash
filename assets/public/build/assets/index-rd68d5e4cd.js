@@ -4649,7 +4649,8 @@ $.when($.ready).then(() => {
 		const id = current.data("id");
 		const tag = current.data("tag");
 		$.get(`${base}items/pintoggle/${id}/true/${tag}`, (data) => {
-			if ($("#sortable").data("reload-on-pin")) return location.reload();
+			// rdash: the launcher and the honeycomb are drawn from the page's JSON island, so they reload too.
+			if ($("#sortable").data("reload-on-pin") || document.getElementById("rd-hive-data")) return location.reload();
 			const inner = $(data).filter("#sortable").html();
 			$("#sortable").html(inner);
 			current.toggleClass("active");
@@ -4673,8 +4674,9 @@ var focusSearch = (event) => {
 var openFirstNonHiddenItem = (event) => {
 	if (event.target !== document.querySelector("input[name=\"q\"]")) return;
 	if (document.querySelector("#search-container select[name=provider]").value !== "tiles") return;
-	const item = document.querySelector("#sortable section.item-container:not([style=\"display: none;\"]) a");
-	if ("href" in item) {
+	// rdash: the first app the search left visible, in the tiles, the launcher or the honeycomb.
+	const item = document.querySelector("#sortable section.item-container:not([style=\"display: none;\"]) a, #rd-launcher a.rdl-tile:not(.rdl-off), #rd-hive .rdh-c:not(.rdh-off) a");
+	if (item && "href" in item) {
 		event.preventDefault();
 		window.open(item.href);
 	}

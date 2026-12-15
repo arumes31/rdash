@@ -36,3 +36,9 @@ Licensed under the MIT License:
 
 Third-party libraries bundled in Heimdall's frontend keep their own licenses, as noted in
 their files.
+
+Fonts in assets/public/launcher/fonts/ (SIL Open Font License 1.1, full texts beside them):
+
+  - Barlow, Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
+  - Sofia Sans Extra Condensed, Copyright 2019 The Sofia Sans Project Authors
+    (https://github.com/lettersoup/Sofia-Sans)
