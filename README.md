@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/hive.webp" width="100%" alt="rdash honeycomb dashboard: 42 demo apps in eight colour-coded categories, each hex outlined by its 24-hour uptime ring, two marked down with a red dot, a lightning dragon flying along a category border and a clock in the top left corner">
+  <img src="docs/assets/screenshots/hive.webp" width="100%" alt="rdash honeycomb dashboard: 42 demo apps in eight colour-coded categories, each hex outlined by its 24-hour uptime ring, two marked down with a red dot and a clock in the top left corner">
 </p>
 
 **rdash** is [Heimdall](https://github.com/linuxserver/Heimdall), the application dashboard,
@@ -185,8 +185,7 @@ as in Heimdall.
 - Each app belongs to the category of its first tag (in tag order); apps without a tag go to
   *Other*. Categories get colours that fit their names: media purple, security red, network teal
   and so on.
-- Lightning arcs run along the seams between categories, and a lightning dragon flies along the
-  category borders.
+- Lightning arcs run along the seams between categories.
 - Animations stop when the system asks for reduced motion. Reordering and the pin list stay on
   the tile layout; manage apps under *Items* and categories under *Tags*.
 

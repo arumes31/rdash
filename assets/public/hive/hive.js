@@ -1,8 +1,7 @@
-// Honeycomb dashboard (RDASH_LAYOUT=hive): lightning dragon · Uptime rings · Mono.
+// Honeycomb dashboard (RDASH_LAYOUT=hive): Uptime rings · Mono.
 // One honeycomb of the pinned apps; each category is a connected region (serpentine fill) filled with its colour.
-// The rim of each region is outlined, lightning arcs where two categories meet, and a lightning dragon flies
-// along every category border, taking the colour of the category it passes. Hovering a hex opens it sideways
-// with status, uptime and live stats. Status comes from /uptime.json (ruptime), live stats from /get_stats/<id>.
+// The rim of each region is outlined, lightning arcs where two categories meet.
+// Hovering a hex opens it sideways with status, uptime and live stats. Status comes from /uptime.json (ruptime), live stats from /get_stats/<id>.
 (function () {
   'use strict';
   var root = document.getElementById('rd-hive');
@@ -10,7 +9,6 @@
   if (!root || !island) return;
   var data = JSON.parse(island.textContent);
   var SVG = 'http://www.w3.org/2000/svg';
-  var MOTION = !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   var NAMES = { up: 'Up', down: 'Down', pending: 'Pending', maintenance: 'Maintenance' };
 
   // A fitting colour per category name, else a hue wheel.
@@ -61,61 +59,6 @@
     return loops;
   }
   function loopPath(loops) { return loops.map(function (l) { return 'M' + l.map(function (p) { return p.join(','); }).join('L') + 'Z'; }).join(''); }
-
-  // One route over every category outline in turn; marks say where each category's part starts (0..1).
-  function tour(regions) {
-    var d = '', last = null, len = 0, marks = [];
-    regions.forEach(function (r) {
-      if (!r.loops.length) return;
-      var P = r.loops[0];
-      if (last) {
-        var bi = 0, bd = Infinity;
-        P.forEach(function (q, i) { var dd = Math.hypot(q[0] - last[0], q[1] - last[1]); if (dd < bd) { bd = dd; bi = i; } });
-        P = P.slice(bi).concat(P.slice(0, bi));
-        len += bd;
-      }
-      var start = len;
-      P.concat([P[0]]).forEach(function (q, i) { if (i) len += Math.hypot(q[0] - P[i - 1][0], q[1] - P[i - 1][1]); d += (d ? 'L' : 'M') + q[0] + ',' + q[1]; });
-      marks.push([start, r.col]);
-      last = P[0];
-    });
-    return { d: d, len: len || 1, marks: marks.map(function (m) { return [m[0] / (len || 1), m[1]]; }) };
-  }
-  function track(T, rev, light) {
-    var m = T.marks.map(function (x, i) { return [rev ? 1 - (i + 1 < T.marks.length ? T.marks[i + 1][0] : 1) : x[0], light ? mix(x[1], '#ffffff') : x[1]]; });
-    if (rev) m.reverse();
-    if (m.length) m[0][0] = 0;
-    return { v: m.map(function (x) { return x[1]; }).join(';'), k: m.map(function (x) { return x[0].toFixed(4); }).join(';') };
-  }
-
-  // A lightning dragon: tapering glowing body, crackling spine ribs and a horned head, all following the tour.
-  function dragon(svg, T, k, rev, phase) {
-    var g = el('g', { filter: 'url(#rdh-glow)' }, svg, true);
-    var n = 28, speed = 260 * k, dur = T.len / speed, gap = 9 * k / T.len * dur, kp = rev ? '1;0' : '0;1';
-    var A = track(T, rev, false), B = track(T, rev, true);
-    function motion(node, begin, rotate) {
-      el('animateMotion', { dur: dur.toFixed(2) + 's', begin: begin, repeatCount: 'indefinite', path: T.d, keyPoints: kp, keyTimes: '0;1', calcMode: 'linear', rotate: rotate ? 'auto' : null }, node, true);
-    }
-    function colour(node, tk, begin) {
-      el('animate', { attributeName: 'fill', values: tk.v, keyTimes: tk.k, calcMode: 'discrete', dur: dur.toFixed(2) + 's', begin: begin, repeatCount: 'indefinite' }, node, true);
-    }
-    for (var i = 0; i < n; i++) {
-      var t = i / n, r = (5.2 - 4 * t) * k, b = (-(n - i) * gap - phase * dur).toFixed(3) + 's';
-      var c = el('circle', { r: r.toFixed(2), opacity: (1 - t * 0.55).toFixed(2), fill: '#fff' }, g, true);
-      motion(c, b);
-      colour(c, i % 2 ? A : B, b);
-      el('animate', { attributeName: 'r', values: (r * 0.85).toFixed(2) + ';' + (r * 1.12).toFixed(2) + ';' + (r * 0.85).toFixed(2), dur: '1.4s', begin: b, repeatCount: 'indefinite' }, c, true);
-      if (i % 4 === 2) {
-        var R = r * 2.3;
-        var rib = el('path', { d: 'M0,' + (-R).toFixed(1) + 'L' + (R * 0.35).toFixed(1) + ',' + (-R * 0.3).toFixed(1) + 'L' + (-R * 0.35).toFixed(1) + ',' + (R * 0.3).toFixed(1) + 'L0,' + R.toFixed(1), fill: 'none', stroke: '#fff', 'stroke-width': (1 * k).toFixed(2), opacity: (1 - t * 0.55).toFixed(2) }, g, true);
-        motion(rib, b, true);
-      }
-    }
-    var H = 6.8 * k, hb = (-(n + 1) * gap - phase * dur).toFixed(3) + 's';
-    var head = el('path', { d: ['M' + 2 * H + ',0', 'L' + H * 0.4 + ',' + -H * 0.7, 'L' + H * 0.7 + ',' + -H * 0.25, 'L' + -H * 0.4 + ',' + -H * 0.9, 'L' + -H * 0.1 + ',0', 'L' + -H * 0.4 + ',' + H * 0.9, 'L' + H * 0.7 + ',' + H * 0.25, 'L' + H * 0.4 + ',' + H * 0.7, 'Z'].join(''), stroke: '#fff', 'stroke-width': (1 * k).toFixed(2), 'stroke-linejoin': 'round', fill: '#fff' }, g, true);
-    motion(head, hb, true);
-    colour(head, A, hb);
-  }
 
   // A jagged bolt along shared edges (fixed jitter so it does not jump).
   function bolt(segs, seed, J) {
@@ -225,7 +168,7 @@
       detail(a);
     });
 
-    // Margin M around the board and a filter region in board coordinates, so the dragon is never cut at the edge.
+    // Margin M around the board and a filter region in board coordinates, so the glow is never cut at the edge.
     var M = Math.round(W * 0.6);
     var svg = el('svg', { class: 'rdh-fx', width: SW + 2 * M, height: SH + 2 * M, viewBox: [-M, -M, SW + 2 * M, SH + 2 * M].join(' '), 'aria-hidden': 'true' }, stage, true);
     svg.style.left = svg.style.top = -M + 'px';
@@ -261,10 +204,6 @@
       el('path', { d: d, fill: 'none', stroke: cb, 'stroke-width': 1.8, 'stroke-dasharray': '6 6', 'stroke-dashoffset': 6, 'stroke-linejoin': 'round' }, g, true);
       el('path', { d: d, fill: 'none', stroke: '#fff', 'stroke-width': 0.8, 'stroke-linejoin': 'round' }, g, true);
     });
-    if (MOTION && regions.some(function (r) { return r.loops.length; })) {
-      var T = tour(regions), k = W / 62;
-      dragon(svg, T, k, false, 0);
-    }
 
     var legend = el('div', { class: 'rdh-legend' }, root);
     cats.forEach(function (c, i) {
