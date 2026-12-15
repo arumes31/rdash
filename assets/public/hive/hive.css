@@ -1,4 +1,4 @@
-/* Honeycomb dashboard (RDASH_LAYOUT=hive): lightning dragon · Uptime rings · Mono. Drawn by hive.js. */
+/* Honeycomb dashboard (RDASH_LAYOUT=hive): Uptime rings · Mono. Drawn by hive.js. */
 /* Plain page behind the honeycomb; !important beats the inline background-image of the settings. */
 #app:has(.rd-hive) { background: #0b0b0b !important; overflow-x: clip; }
 .rd-hive {
