@@ -43,7 +43,7 @@ impl App {
         }
     }
 
-    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default launcher.
     async fn tiles() -> App {
         let dir = TempDir::new().unwrap();
         let mut config = rdash::config::Config::new(dir.path());
@@ -725,4 +725,36 @@ async fn health_matches_heimdall_and_is_rate_limited() {
     let res = app.get("/health").await;
     assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(res.body, "Too many attempts.");
+}
+
+#[tokio::test]
+async fn island_dashboard_is_the_launcher_unless_hive_is_asked_for() {
+    for (launcher, root, script) in [
+        (
+            true,
+            r#"<div id="rd-launcher" class="rd-launcher""#,
+            "/launcher/launcher.js",
+        ),
+        (
+            false,
+            r#"<div id="rd-hive" class="rd-hive""#,
+            "/hive/hive.js",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.hive = true;
+        config.launcher = launcher;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+        let mut app = App {
+            dir,
+            router,
+            cookie: None,
+        };
+        insert_item(&app.db().await, 1, "Test App", "#161b1f", "").await;
+        let b = app.get("/").await.body;
+        assert!(b.contains(root), "missing {root}");
+        assert!(b.contains(script), "missing {script}");
+        assert!(b.contains(r#"<script type="application/json" id="rd-hive-data">"#));
+    }
 }

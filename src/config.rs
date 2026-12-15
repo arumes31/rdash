@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct Config {
     pub config_dir: PathBuf,
-    /// The dashboard is a honeycomb (default) rather than Heimdall's tiles (`RDASH_LAYOUT=tiles`).
+    /// The dashboard is drawn from the JSON island rather than as Heimdall's tiles (`RDASH_LAYOUT=tiles`).
     pub hive: bool,
+    /// The island is drawn as the launcher (default) rather than the honeycomb (`RDASH_LAYOUT=hive`).
+    pub launcher: bool,
 }
 
 impl Config {
@@ -13,6 +15,7 @@ impl Config {
         Self {
             config_dir: config_dir.as_ref().to_path_buf(),
             hive: crate::hive::enabled(),
+            launcher: crate::hive::launcher(),
         }
     }
 

@@ -1,5 +1,6 @@
-//! Honeycomb dashboard (the default; `RDASH_LAYOUT=tiles` turns it off): the pinned apps grouped by their first tag, drawn by
-//! `assets/public/hive/hive.js` from a JSON island in the page.
+//! App dashboards drawn in the browser from a JSON island: the pinned apps grouped by their first tag.
+//! The launcher (`assets/public/launcher/launcher.js`) is the default, `RDASH_LAYOUT=hive` draws the honeycomb
+//! (`assets/public/hive/hive.js`) and `RDASH_LAYOUT=tiles` keeps Heimdall's tiles instead.
 
 use std::collections::HashMap;
 
@@ -12,9 +13,14 @@ use crate::view::TileBuilder;
 /// Apps without a category tag land here.
 const OTHER: &str = "Other";
 
-/// The dashboard is drawn as a honeycomb (the default); `RDASH_LAYOUT=tiles` keeps Heimdall's tiles.
+/// The dashboard is drawn from the JSON island (launcher or honeycomb); `RDASH_LAYOUT=tiles` keeps Heimdall's tiles.
 pub fn enabled() -> bool {
     std::env::var("RDASH_LAYOUT").map_or(true, |v| !v.trim().eq_ignore_ascii_case("tiles"))
+}
+
+/// The island is drawn as the launcher (the default) unless `RDASH_LAYOUT=hive` asks for the honeycomb.
+pub fn launcher() -> bool {
+    std::env::var("RDASH_LAYOUT").map_or(true, |v| !v.trim().eq_ignore_ascii_case("hive"))
 }
 
 #[derive(Serialize)]
