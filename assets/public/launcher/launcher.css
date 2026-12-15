@@ -10,11 +10,13 @@
   --rdl-accent: oklch(73% 0.15 58); --rdl-bad: oklch(60% 0.19 28); --rdl-warn: oklch(74% 0.14 75); --rdl-maint: oklch(64% 0.11 250);
   --rdl-line: color-mix(in oklab, var(--rdl-ink) 12%, transparent);
   --rdl-display: "Sofia Sans Extra Condensed", ui-sans-serif, sans-serif; --rdl-body: "Barlow", ui-sans-serif, sans-serif;
-  box-sizing: border-box; width: min(100%, 1520px); margin: 0 auto; padding: 32px 40px 48px;
+  box-sizing: border-box; width: 100%; margin: 0; padding: 32px 64px 48px;
   color: var(--rdl-ink); font: 15px/1.4 var(--rdl-body);
 }
-/* Plain page behind the launcher; !important beats the inline background-image of the settings. */
-#app:has(.rd-launcher) { background: oklch(12.5% 0.008 55) !important; overflow-x: clip; }
+/* Plain page behind the launcher, body included so no grey shows below a short page;
+   !important beats the inline background-image of the settings. */
+html:has(.rd-launcher), body:has(.rd-launcher) { background: oklch(12.5% 0.008 55); }
+#app:has(.rd-launcher) { background: oklch(12.5% 0.008 55) !important; overflow-x: clip; min-height: 100vh; }
 .rdl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 28px; }
 .rdl-head h1 { margin: 0; font: 200 48px/1 var(--rdl-display); letter-spacing: -0.005em; font-variant-numeric: tabular-nums; color: var(--rdl-ink); }
 .rdl-head p { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--rdl-muted); }
