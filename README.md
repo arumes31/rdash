@@ -172,12 +172,11 @@ as in Heimdall.
 
 ### Launcher dashboard (default)
 
-- Large app icons under their category (the first tag of each app, in tag order; apps without a
-  tag go to *Other*), on a warm black page with Sofia Sans Extra Condensed and Barlow, both hosted
-  in rdash.
-- With ruptime, the head counts the apps that are up, down and not monitored; an app that is down,
-  pending or in maintenance gets a coloured outline and a word on its tile, and every tile's
-  tooltip has its uptime and ping. Enhanced apps show their live stats under the name.
+- App cards under their category (the first tag of each app, in tag order; apps without a tag go
+  to *Other*), in two columns of glass panels on a dark navy page.
+- With ruptime, the head shows the average uptime and counts the apps that are up, down and not
+  monitored; every card has a status dot, a card that is down turns red, and its tooltip has the
+  uptime and ping. Enhanced apps show their live stats under the name.
 - The homepage search with the *tiles* provider fades out apps that do not match.
 
 ### Honeycomb dashboard (`RDASH_LAYOUT=hive`)
