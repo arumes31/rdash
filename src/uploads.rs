@@ -299,12 +299,16 @@ pub fn keep_icon_if_missing(
     let Some(stored) = existing.map(|i| &i.icon) else {
         return;
     };
+    // Only a plain `icons/<name>` is looked up: a posted path never probes other files.
+    let on_disk = |key: &str| {
+        let key = key.replace("supportedapps", "icons");
+        matches!(key.split_once('/'), Some(("icons", name))
+            if !name.contains(['/', '\\']) && name != ".." && name != ".")
+            && config.www_dir().join(key).is_file()
+    };
     if let Some(posted) = icon.as_deref()
         && Some(posted) != stored.as_deref()
-        && !config
-            .www_dir()
-            .join(posted.replace("supportedapps", "icons"))
-            .is_file()
+        && !on_disk(posted)
     {
         *icon = stored.clone();
     }
