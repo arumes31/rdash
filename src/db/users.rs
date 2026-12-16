@@ -154,20 +154,7 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<String>> {
         .await?;
     let mut orphans = Vec::new();
     for f in files {
-        // Item::icon_url serves `supportedapps/x` as `icons/x`: compare the served paths.
-        let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM items \
-               WHERE REPLACE(icon, 'supportedapps', 'icons') = REPLACE(?1, 'supportedapps', 'icons')) \
-             OR EXISTS(SELECT 1 FROM applications \
-               WHERE REPLACE(icon, 'supportedapps', 'icons') = REPLACE(?1, 'supportedapps', 'icons')) \
-             OR EXISTS(SELECT 1 FROM users WHERE avatar = ?1) \
-             OR EXISTS(SELECT 1 FROM setting_user WHERE uservalue = ?1) \
-             OR EXISTS(SELECT 1 FROM settings WHERE value = ?1)",
-        )
-        .bind(&f)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !used {
+        if !super::upload_in_use(&mut *tx, &f).await? {
             orphans.push(f);
         }
     }

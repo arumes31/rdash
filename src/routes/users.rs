@@ -251,6 +251,10 @@ async fn update(
         Err(back) => return Ok(back),
     };
     users::update(&state.db, id, &u).await?;
+    // No new avatar keeps the stored one (COALESCE): only a replaced one is removed.
+    if u.avatar.is_some() {
+        uploads::remove_replaced(&state, user.avatar.as_deref(), u.avatar.as_deref()).await;
+    }
     let lang = view::language(&state, &session).await?;
     Ok(updated(&state, &session, &lang))
 }

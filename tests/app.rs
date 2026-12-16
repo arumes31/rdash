@@ -728,33 +728,66 @@ async fn health_matches_heimdall_and_is_rate_limited() {
 }
 
 #[tokio::test]
-async fn island_dashboard_is_the_launcher_unless_hive_is_asked_for() {
-    for (launcher, root, script) in [
-        (
-            true,
-            r#"<div id="rd-launcher" class="rd-launcher""#,
-            "/launcher/launcher.js",
-        ),
-        (
-            false,
-            r#"<div id="rd-hive" class="rd-hive""#,
-            "/hive/hive.js",
-        ),
+async fn default_dashboard_is_the_launcher() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "Test App", "#161b1f", "").await;
+    let b = app.get("/").await.body;
+    assert!(b.contains(r#"<div id="rd-launcher" class="rd-launcher""#));
+    assert!(b.contains("/launcher/launcher.js"));
+    assert!(b.contains(r#"<script type="application/json" id="rd-hive-data">"#));
+}
+
+/// `/uptime.json` for an anonymous visitor of a public dashboard: pinned apps only, and an app
+/// that shares its host with another app never takes that app's monitor.
+#[tokio::test]
+async fn uptime_json_shows_pinned_apps_and_never_a_neighbours_monitor() {
+    let ruptime = Router::new().route(
+        "/api/uptime",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({"uptime": [
+                {"name": "Alpha", "active": true, "host": "10.9.9.9", "status": 1, "uptime24h": 1.0, "ping": 5.0},
+                {"name": "Beta", "active": true, "host": "10.9.9.9", "status": 0, "uptime24h": 0.5, "ping": null},
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, ruptime).await.unwrap() });
+
+    let dir = TempDir::new().unwrap();
+    let mut config = rdash::config::Config::new(dir.path());
+    config.ruptime = Some((format!("http://{addr}"), "synthetic-key".into()));
+    let router = rdash::router(rdash::build_state_with(config).await.unwrap());
+    let mut app = App {
+        dir,
+        router,
+        cookie: None,
+    };
+    let db = app.db().await;
+    for (id, title, port, pinned) in [
+        (1, "Alpha", 1000, 1),
+        (2, "Beta", 2000, 0),
+        (3, "Gamma", 3000, 1),
     ] {
-        let dir = TempDir::new().unwrap();
-        let mut config = rdash::config::Config::new(dir.path());
-        config.hive = true;
-        config.launcher = launcher;
-        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
-        let mut app = App {
-            dir,
-            router,
-            cookie: None,
-        };
-        insert_item(&app.db().await, 1, "Test App", "#161b1f", "").await;
-        let b = app.get("/").await.body;
-        assert!(b.contains(root), "missing {root}");
-        assert!(b.contains(script), "missing {script}");
-        assert!(b.contains(r#"<script type="application/json" id="rd-hive-data">"#));
+        insert_item(&db, id, title, "#000", "").await;
+        sqlx::query("UPDATE items SET url = ?, pinned = ? WHERE id = ?")
+            .bind(format!("http://10.9.9.9:{port}/"))
+            .bind(pinned)
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
     }
+    sqlx::query("UPDATE users SET password = ?, public_front = 1 WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&db)
+        .await
+        .unwrap();
+    let res = app.get("/uptime.json").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let map: serde_json::Value = serde_json::from_str(&res.body).unwrap();
+    let ids: Vec<&String> = map.as_object().unwrap().keys().collect();
+    // Beta is not pinned; Gamma shares the host and has no monitor of its own name.
+    assert_eq!(ids, ["1"], "{}", res.body);
+    assert_eq!(map["1"]["status"], "up");
 }

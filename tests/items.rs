@@ -48,7 +48,7 @@ impl App {
         }
     }
 
-    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default honeycomb.
+    /// Heimdall's tile layout (`RDASH_LAYOUT=tiles`) instead of the default launcher.
     async fn tiles() -> App {
         let dir = TempDir::new().unwrap();
         let mut config = rdash::config::Config::new(dir.path());

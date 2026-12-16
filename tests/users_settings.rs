@@ -440,9 +440,17 @@ async fn settings_round_trip_into_setting_user() {
             .body
             .contains(r#"href="/settings/clear/2""#)
     );
+    // a new upload replaces the old file, and clear removes the last one
+    app.post_multipart("/settings/edit/2", &[("_method", "PATCH")], ("value", PNG))
+        .await;
+    let bg2 = app.uservalue(2).await.unwrap();
+    assert_ne!(bg, bg2);
+    assert!(!app.dir.path().join("www").join(&bg).exists());
+    assert!(app.dir.path().join("www").join(&bg2).is_file());
     // clear
     assert_eq!(app.get("/settings/clear/2").await.location, "/settings");
     assert_eq!(app.uservalue(2).await.as_deref(), Some(""));
+    assert!(!app.dir.path().join("www").join(&bg2).exists());
     // language takes effect
     app.post("/settings/edit/5", "_method=PATCH&value=de").await;
     assert!(app.get("/").await.body.contains(r#"<html lang="de">"#));

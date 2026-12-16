@@ -9,7 +9,13 @@ reviews:
     enabled: true
     drafts: false
   path_filters:
-    - "!assets/public/**"
+    # Heimdall's vendored frontend; assets/public/launcher is rdash's own and is reviewed.
+    - "!assets/public/*"
+    - "!assets/public/build/**"
+    - "!assets/public/css/**"
+    - "!assets/public/img/**"
+    - "!assets/public/js/**"
+    - "!assets/public/webfonts/**"
     - "!assets/lang/**"
     - "!compat/**/rust/app-cases/**"
     - "!Cargo.lock"

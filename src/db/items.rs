@@ -530,17 +530,24 @@ pub async fn set_tags(
     Ok(())
 }
 
-/// Item::tags() / parents: the tags of an item visible to the user, by id.
-pub async fn parents(pool: &SqlitePool, user_id: i64, item_id: i64) -> sqlx::Result<Vec<Item>> {
-    sqlx::query_as(concat!(
-        "SELECT i.* FROM items i WHERE i.id IN (SELECT tag_id FROM item_tag WHERE item_id = ?2) AND ",
-        scope!(),
-        " ORDER BY i.id"
-    ))
+/// Item::tags() / parents for every item at once: `(tag id, tag title)` of the tags visible to
+/// the user, keyed by item id, ordered by tag id.
+pub async fn tag_titles_by_item(
+    pool: &SqlitePool,
+    user_id: i64,
+) -> sqlx::Result<HashMap<i64, Vec<(i64, String)>>> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT it.item_id, i.id, i.title FROM item_tag it JOIN items i ON i.id = it.tag_id \
+         WHERE i.deleted_at IS NULL AND (i.user_id = ?1 OR i.user_id = 0) ORDER BY it.item_id, i.id",
+    )
     .bind(user_id)
-    .bind(item_id)
     .fetch_all(pool)
-    .await
+    .await?;
+    let mut map: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for (item, tag, title) in rows {
+        map.entry(item).or_default().push((tag, title));
+    }
+    Ok(map)
 }
 
 /// `Item::where('type', 1)->pinned()->orderBy('order')` (pintoggle on the home tag).

@@ -21,9 +21,9 @@ foreach (glob("/lang/*/app.php") as $f) {
     file_put_contents("/out/$code.json", $json . "\n");
 }'
 
-# rdash's own files under assets/public (the honeycomb) are not Heimdall's: restore them.
-git -C "$root" checkout -- assets/public/hive
+# rdash's own files under assets/public (the launcher) are not Heimdall's: restore them.
+git -C "$root" checkout -- assets/public/launcher
 echo "Re-apply rdash's bundle patches: itemImport updateStatus (textContent, no console.log) and" >&2
 echo "live-stats polling that retries after an error (createUpdateJob catch), and the pin list" >&2
-echo "reload on #sortable[data-reload-on-pin] (honeycomb):" >&2
+echo "reload on #sortable[data-reload-on-pin] (launcher):" >&2
 echo "  see git log -- 'assets/public/build/assets/index-*.js'" >&2

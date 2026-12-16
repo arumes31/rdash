@@ -65,6 +65,24 @@ pub async fn open(db_path: &Path) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
+/// An upload (`icons/...`, `avatars/...`, `backgrounds/...`) is still referenced by an item (trashed
+/// ones too), an app list entry, a user or a setting.
+pub async fn upload_in_use<'e>(db: impl sqlx::SqliteExecutor<'e>, rel: &str) -> sqlx::Result<bool> {
+    // Item::icon_url serves `supportedapps/x` as `icons/x`: compare the served paths.
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM items \
+           WHERE REPLACE(icon, 'supportedapps', 'icons') = REPLACE(?1, 'supportedapps', 'icons')) \
+         OR EXISTS(SELECT 1 FROM applications \
+           WHERE REPLACE(icon, 'supportedapps', 'icons') = REPLACE(?1, 'supportedapps', 'icons')) \
+         OR EXISTS(SELECT 1 FROM users WHERE avatar = ?1) \
+         OR EXISTS(SELECT 1 FROM setting_user WHERE uservalue = ?1) \
+         OR EXISTS(SELECT 1 FROM settings WHERE value = ?1)",
+    )
+    .bind(rel)
+    .fetch_one(db)
+    .await
+}
+
 /// PHP `(bool)` of a string setting value: null, "" and "0" are false.
 pub fn truthy(v: Option<&str>) -> bool {
     !matches!(v, None | Some("") | Some("0"))

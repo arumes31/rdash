@@ -419,6 +419,8 @@ async fn store_logic(
     }
     items::set_tags(&mut tx, id, &tags).await?;
     tx.commit().await?;
+    let old_icon = existing.and_then(|i| i.icon.as_deref());
+    uploads::remove_replaced(state, old_icon, it.icon.as_deref()).await;
     Ok(Ok(id))
 }
 
@@ -465,11 +467,17 @@ async fn index(
         return Ok(view::render(&TrashTemplate { page, trash }));
     }
     let mut apps = Vec::new();
+    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
     for a in items::list_by_type(&state.db, user.id, items::TYPE_ITEM).await? {
-        let tags = items::parents(&state.db, user.id, a.id).await?;
-        let tags = tags
-            .iter()
-            .map(|t| t.display_title(&page.lang))
+        let tags = all_tags
+            .remove(&a.id)
+            .unwrap_or_default()
+            .into_iter()
+            // The home tag's title is a translation key (Item::title accessor).
+            .map(|(_, t)| match t.as_str() {
+                "app.dashboard" => page.t("app.dashboard"),
+                _ => t,
+            })
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
@@ -530,7 +538,7 @@ struct FormTemplate {
 }
 
 /// `@json()` inside a `<script>`: HTML-significant characters escaped like JSON_HEX_*.
-fn script_json(v: &impl Serialize) -> String {
+pub(crate) fn script_json(v: &impl Serialize) -> String {
     php_json(v)
         .replace('<', "\\u003C")
         .replace('>', "\\u003E")
@@ -1070,6 +1078,15 @@ async fn search(
     ))
 }
 
+/// The titles of an item's tags without the home dashboard tag.
+fn other_tags(tags: Option<Vec<(i64, String)>>) -> Vec<String> {
+    tags.unwrap_or_default()
+        .into_iter()
+        .filter(|(id, _)| *id != items::DASHBOARD_TAG)
+        .map(|(_, title)| title)
+        .collect()
+}
+
 #[derive(Serialize)]
 struct LauncherItem {
     id: i64,
@@ -1088,12 +1105,15 @@ async fn search_items(
     let settings = crate::db::settings::effective(&state.db, user.id).await?;
     let lang = view::language(&state, &session).await?;
     let mut out = Vec::new();
+    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
     for a in items::apps(&state.db, user.id, false).await? {
-        let tags = items::parents(&state.db, user.id, a.id)
-            .await?
-            .iter()
-            .filter(|t| t.id != items::DASHBOARD_TAG)
-            .map(|t| t.display_title(&lang))
+        // A tag titled like the home tag's translation key prints translated (Item::title accessor).
+        let tags = other_tags(all_tags.remove(&a.id))
+            .into_iter()
+            .map(|t| match t.as_str() {
+                "app.dashboard" => state.i18n.t(&lang, "app.dashboard"),
+                _ => t,
+            })
             .collect();
         out.push(LauncherItem {
             id: a.id,
@@ -1225,13 +1245,9 @@ async fn api_index(
     RequireUser(user): RequireUser,
 ) -> Result<Response, AppError> {
     let mut out = Vec::new();
+    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
     for a in items::apps(&state.db, user.id, false).await? {
-        let tags = items::parents(&state.db, user.id, a.id)
-            .await?
-            .into_iter()
-            .filter(|t| t.id != items::DASHBOARD_TAG)
-            .map(|t| t.title)
-            .collect();
+        let tags = other_tags(all_tags.remove(&a.id));
         out.push(ApiItem {
             title: a.title,
             colour: a.colour,
