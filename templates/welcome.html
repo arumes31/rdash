@@ -31,8 +31,8 @@
 
 {% block scripts %}
 {%- if launcher.is_some() %}
-<link rel="stylesheet" href="/launcher/launcher.css">
-<script src="/launcher/launcher.js" defer></script>
+<link rel="stylesheet" href="{{ page.asset("launcher/launcher.css") }}">
+<script src="{{ page.asset("launcher/launcher.js") }}" defer></script>
 {%- else if uptime %}
 <style>
 .rd-up{display:flex;align-items:center;gap:5px;font-size:11px;opacity:.9;margin-top:2px}

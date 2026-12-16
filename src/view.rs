@@ -180,6 +180,10 @@ impl Page {
             .replace('<', "\\u003C")
     }
 
+    /// The versioned URL of one of rdash's own embedded files.
+    pub fn asset(&self, path: &str) -> String {
+        crate::assets::versioned(path)
+    }
     pub fn version(&self) -> &'static str {
         HEIMDALL_VERSION
     }

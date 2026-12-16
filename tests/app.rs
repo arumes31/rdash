@@ -733,7 +733,8 @@ async fn default_dashboard_is_the_launcher() {
     insert_item(&app.db().await, 1, "Test App", "#161b1f", "").await;
     let b = app.get("/").await.body;
     assert!(b.contains(r#"<div id="rd-launcher" class="rd-launcher""#));
-    assert!(b.contains("/launcher/launcher.js"));
+    // A content hash in the URL: a browser never runs a script cached before an upgrade.
+    assert!(b.contains("/launcher/launcher.js?v=") && !b.contains("launcher.js?v=\""));
     assert!(b.contains(r#"<script type="application/json" id="rd-launcher-data">"#));
     // Its script changes together with the page: never served from an old cache.
     let res = app.get("/launcher/launcher.js").await;

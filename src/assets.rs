@@ -35,6 +35,20 @@ pub fn vite(entry: &str) -> String {
     VITE.get(entry).cloned().unwrap_or_default()
 }
 
+/// `/<path>?v=<content hash>` of an embedded file: a changed file is a new URL, so a browser never
+/// pairs a new page with a script or style it cached before an upgrade.
+pub fn versioned(path: &str) -> String {
+    let v: String = Public::get(path)
+        .map(|f| {
+            f.metadata.sha256_hash()[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!("/{path}?v={v}")
+}
+
 /// Exact routes for top-level files, wildcards for the asset folders, and `/storage`.
 /// Kept out of the session layer so asset requests do not touch the session.
 pub fn routes() -> Router<AppState> {
