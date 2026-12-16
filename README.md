@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/hive.webp" width="100%" alt="rdash honeycomb dashboard: 42 demo apps in eight colour-coded categories, each hex outlined by its 24-hour uptime ring, two marked down with a red dot and a clock in the top left corner">
+  <img src="docs/assets/screenshots/launcher.webp" width="100%" alt="rdash launcher dashboard: 35 demo apps as glass cards in seven categories over two columns, a head with clock, 99.25% online and the up, down and unmonitored counts, two cards marked down in red">
 </p>
 
 **rdash** is [Heimdall](https://github.com/linuxserver/Heimdall), the application dashboard,
 rebuilt in Rust. It is a drop-in replacement for the `lscr.io/linuxserver/heimdall` container: it
 uses the same `/config` volume, the same SQLite database, the same uploaded icons and the same
-routes and page markup. On top of that it draws your apps as a live honeycomb, with up/down status
-and uptime from [ruptime](https://github.com/arumes31/ruptime).
+routes and page markup. On top of that it draws your apps as a live launcher of glass cards, with
+up/down status and uptime from [ruptime](https://github.com/arumes31/ruptime).
 
 It ships as one static binary in a distroless image of about 23 MB (amd64 and arm64), with no PHP,
 nginx or s6.
@@ -45,7 +45,7 @@ Heimdall's app list.</sub>
   <tr>
     <td width="52%"><img src="docs/assets/screenshots/hive-open.webp" alt="An opened hex for Uptime Kuma showing its status, 100% uptime over 24 hours and a 150 ms response time, laid over the neighbouring hexes"></td>
     <td>
-      <b>Honeycomb dashboard (default)</b><br>
+      <b>Honeycomb dashboard (<code>RDASH_LAYOUT=hive</code>)</b><br>
       Every pinned app is a glass hex. Apps are grouped by their first tag, and each category is one
       connected region in its own colour. Hover or focus a hex to open it with its status, 24-hour
       uptime, response time and live stats.<br><br>
