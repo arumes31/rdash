@@ -1,5 +1,5 @@
 // Launcher dashboard (RDASH_LAYOUT=launcher, the default): the pinned apps as large icons under their category,
-// in the Darkroom material (launcher.css). Status from /uptime.json (ruptime), live stats from /get_stats/<id>.
+// as glass cards in two columns (launcher.css). Status from /uptime.json (ruptime), live stats from /get_stats/<id>.
 (function () {
   'use strict';
   var root = document.getElementById('rd-launcher');
@@ -9,14 +9,6 @@
   var NAMES = { up: 'Up', down: 'Down', pending: 'Pending', maintenance: 'Maintenance' };
   var monitored = root.dataset.uptime === 'true';
 
-  // A category colour that fits its name (media purple, security red, network teal ...), else a hue wheel.
-  var HUES = [[/media|plex|stream|movie|music/i, 305], [/secur|auth|vault|pass|firewall|forti/i, 25], [/net|dns|proxy|vpn|unifi/i, 185],
-    [/monitor|uptime|status|observ|log/i, 130], [/infra|server|host|proxmox|docker|node/i, -1], [/backup|storage|storj|nas|disk/i, 75],
-    [/fun|game|tool|util/i, 350], [/npm/i, 50], [/app|doc|office|cloud|mail|int/i, 255]];
-  function colour(name, i) {
-    for (var k = 0; k < HUES.length; k++) if (HUES[k][0].test(name)) return HUES[k][1] < 0 ? 'oklch(68% 0.02 250)' : 'oklch(68% 0.105 ' + HUES[k][1] + ')';
-    return 'oklch(68% 0.105 ' + ((200 + i * 47) % 360) + ')';
-  }
   function h(tag, cls, parent, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -27,14 +19,18 @@
 
   var apps = data.apps, status = {}, live = {}, tiles = {};
   var head = h('header', 'rdl-head', root);
-  var time = h('h1', null, head), sub = h('p', null, head);
-  var date = h('span', null, sub), sum = h('span', 'rdl-sum', sub);
+  var intro = h('div', null, head), when = h('p', 'rdl-when', intro), line = h('div', 'rdl-title', intro);
+  h('h1', null, line, document.title || 'Dashboard');
+  var online = h('span', 'rdl-pill ok', line), sum = h('span', 'rdl-pill', line);
+  // Heimdall's homepage search moves into the head, on the right.
+  var search = document.querySelector('.searchform');
+  if (search) head.appendChild(search);
+  var cols = h('div', 'rdl-cols', root);
   data.cats.forEach(function (name, i) {
     var list = apps.filter(function (a) { return a.cat === i; });
     if (!list.length) return;
-    var sec = h('section', 'rdl-grp', root), t = h('h2', null, sec);
-    h('i', 'rdl-sw', t).style.background = colour(name, i);
-    h('span', null, t, name);
+    var sec = h('section', 'rdl-grp', cols);
+    h('h2', null, sec, name);
     var grid = h('div', 'rdl-tiles', sec);
     list.forEach(function (a) {
       var link = h('a', 'rdl-tile', grid);
@@ -63,16 +59,30 @@
     if (live[a.id] != null) c.live.innerHTML = live[a.id];
   }
   function summary() {
-    var n = { up: 0, down: 0, other: 0, none: 0 };
-    apps.forEach(function (a) { var s = status[a.id]; n[s ? (s.status in n ? s.status : 'other') : 'none']++; });
-    var t = apps.length + ' apps';
-    if (monitored) t += ', ' + n.up + ' up' + (n.down ? ', ' + n.down + ' down' : '') + (n.other ? ', ' + n.other + ' pending or in maintenance' : '') + (n.none ? ', ' + n.none + ' not monitored' : '');
-    sum.textContent = t;
+    var n = { up: 0, down: 0, other: 0, none: 0 }, total = 0, seen = 0;
+    apps.forEach(function (a) {
+      var s = status[a.id];
+      n[s ? (s.status in n ? s.status : 'other') : 'none']++;
+      if (s && typeof s.uptime === 'number') { total += s.uptime; seen++; }
+    });
+    sum.textContent = '';
+    var parts = [[apps.length + ' Total']];
+    if (monitored) {
+      parts.push([n.up + ' Up', 'up']);
+      if (n.down) parts.push([n.down + ' Down', 'down']);
+      if (n.other) parts.push([n.other + ' Pending']);
+      if (n.none) parts.push([n.none + ' Unmonitored']);
+    }
+    parts.forEach(function (p, k) {
+      if (k) sum.appendChild(document.createTextNode(' \u2022 '));
+      h('span', p[1], sum, p[0]);
+    });
+    online.textContent = seen ? Math.floor(total / seen * 10000) / 100 + '% Online' : '';
   }
   function tick() {
     var d = new Date();
-    time.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    date.textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    when.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' \u2022 ' +
+      d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   }
 
   // ruptime status every 30 s; a late answer never overwrites a newer one.
