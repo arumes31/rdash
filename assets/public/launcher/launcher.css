@@ -35,6 +35,7 @@ html:has(.rd-launcher), body:has(.rd-launcher) { background: #0b1020; }
 .rdl-head #search-container select { flex: none; width: auto; padding: 0 10px; color: var(--rdl-muted); }
 .rdl-head #search-container select option { color: #111; }
 .rdl-head #search-container input { flex: 1; min-width: 0; padding: 0 12px; outline: none; }
+.rdl-head #search-container:focus-within { border-color: var(--rdl-maint); box-shadow: 0 0 0 2px rgb(122 162 255 / 0.35); }
 .rdl-head #search-container input::placeholder { color: var(--rdl-muted); }
 .rdl-head #search-container button { flex: none; padding: 0 16px; background: var(--rdl-glass-2); cursor: pointer; }
 .rdl-cols { columns: 2 560px; column-gap: 32px; }
