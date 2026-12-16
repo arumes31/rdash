@@ -35,6 +35,20 @@ pub fn vite(entry: &str) -> String {
     VITE.get(entry).cloned().unwrap_or_default()
 }
 
+/// `/<path>?v=<content hash>` of an embedded file: a changed file is a new URL, so a browser never
+/// pairs a new page with a script or style it cached before an upgrade.
+pub fn versioned(path: &str) -> String {
+    let v: String = Public::get(path)
+        .map(|f| {
+            f.metadata.sha256_hash()[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!("/{path}?v={v}")
+}
+
 /// Exact routes for top-level files, wildcards for the asset folders, and `/storage`.
 /// Kept out of the session layer so asset requests do not touch the session.
 pub fn routes() -> Router<AppState> {
@@ -59,9 +73,12 @@ async fn embedded(uri: Uri) -> Response {
     let Some(file) = Public::get(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Vite output names carry a content hash, everything else may change on upgrade.
+    // Vite output names carry a content hash, everything else may change on upgrade. rdash's own
+    // launcher files change together with the page that loads them: always revalidated.
     let cache = if path.starts_with("build/assets/") {
         "public, max-age=31536000, immutable"
+    } else if path.starts_with("launcher/") {
+        "no-cache"
     } else {
         "public, max-age=86400"
     };

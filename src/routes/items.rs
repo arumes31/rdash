@@ -358,6 +358,7 @@ async fn store_logic(
         }
     }
 
+    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing);
     let mut config = check_config(input.map.get("config"));
     // An edit form does not send stored secrets back: keep them. Heimdall's JS shows "*****" as a
     // password mask and clears it on submit; treat a mask that slipped through the same.
@@ -467,16 +468,16 @@ async fn index(
         return Ok(view::render(&TrashTemplate { page, trash }));
     }
     let mut apps = Vec::new();
-    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
+    let mut all_tags = items::tags_by_item(&state.db, user.id).await?;
     for a in items::list_by_type(&state.db, user.id, items::TYPE_ITEM).await? {
         let tags = all_tags
             .remove(&a.id)
             .unwrap_or_default()
             .into_iter()
             // The home tag's title is a translation key (Item::title accessor).
-            .map(|(_, t)| match t.as_str() {
+            .map(|t| match t.title.as_str() {
                 "app.dashboard" => page.t("app.dashboard"),
-                _ => t,
+                _ => t.title,
             })
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
@@ -787,9 +788,13 @@ pub(crate) async fn delete_item(
             .await?
             .filter(|i| i.item_type == item_type);
         // A stale trash page must not delete a row restored meanwhile.
-        if trashed.is_none() || !items::force_delete(&state.db, id).await? {
+        let Some(trashed) = trashed else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        if !items::force_delete(&state.db, id).await? {
             return Ok(StatusCode::NOT_FOUND.into_response());
         }
+        uploads::remove_replaced(state, trashed.icon.as_deref(), None).await;
     } else {
         if find_editable(state, user_id, id, item_type)
             .await?
@@ -1079,11 +1084,11 @@ async fn search(
 }
 
 /// The titles of an item's tags without the home dashboard tag.
-fn other_tags(tags: Option<Vec<(i64, String)>>) -> Vec<String> {
+fn other_tags(tags: Option<Vec<items::ItemTag>>) -> Vec<String> {
     tags.unwrap_or_default()
         .into_iter()
-        .filter(|(id, _)| *id != items::DASHBOARD_TAG)
-        .map(|(_, title)| title)
+        .filter(|t| t.id != items::DASHBOARD_TAG)
+        .map(|t| t.title)
         .collect()
 }
 
@@ -1105,7 +1110,7 @@ async fn search_items(
     let settings = crate::db::settings::effective(&state.db, user.id).await?;
     let lang = view::language(&state, &session).await?;
     let mut out = Vec::new();
-    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
+    let mut all_tags = items::tags_by_item(&state.db, user.id).await?;
     for a in items::apps(&state.db, user.id, false).await? {
         // A tag titled like the home tag's translation key prints translated (Item::title accessor).
         let tags = other_tags(all_tags.remove(&a.id))
@@ -1245,7 +1250,7 @@ async fn api_index(
     RequireUser(user): RequireUser,
 ) -> Result<Response, AppError> {
     let mut out = Vec::new();
-    let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
+    let mut all_tags = items::tags_by_item(&state.db, user.id).await?;
     for a in items::apps(&state.db, user.id, false).await? {
         let tags = other_tags(all_tags.remove(&a.id));
         out.push(ApiItem {

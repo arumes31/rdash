@@ -47,7 +47,7 @@ impl App {
     async fn tiles() -> App {
         let dir = TempDir::new().unwrap();
         let mut config = rdash::config::Config::new(dir.path());
-        config.hive = false;
+        config.launcher = false;
         let router = rdash::router(rdash::build_state_with(config).await.unwrap());
         App {
             dir,
@@ -733,8 +733,24 @@ async fn default_dashboard_is_the_launcher() {
     insert_item(&app.db().await, 1, "Test App", "#161b1f", "").await;
     let b = app.get("/").await.body;
     assert!(b.contains(r#"<div id="rd-launcher" class="rd-launcher""#));
-    assert!(b.contains("/launcher/launcher.js"));
-    assert!(b.contains(r#"<script type="application/json" id="rd-hive-data">"#));
+    // A content hash in the URL: a browser never runs a script cached before an upgrade.
+    assert!(b.contains("/launcher/launcher.js?v=") && !b.contains("launcher.js?v=\""));
+    assert!(b.contains(r#"<script type="application/json" id="rd-launcher-data">"#));
+    // Its script changes together with the page: never served from an old cache.
+    let res = app.get("/launcher/launcher.js").await;
+    assert_eq!(res.headers["cache-control"], "no-cache");
+
+    // The launcher shows every pinned app, so the pin list offers every app, also one without
+    // the home tag.
+    let db = app.db().await;
+    insert_item(&db, 2, "Loose App", "#161b1f", "").await;
+    sqlx::query("DELETE FROM item_tag WHERE item_id = 2")
+        .execute(&db)
+        .await
+        .unwrap();
+    let b = app.get("/").await.body;
+    let list = &b[b.find(r#"<ul id="pinlist">"#).unwrap()..];
+    assert!(list[..list.find("</ul>").unwrap()].contains("Loose App"));
 }
 
 /// `/uptime.json` for an anonymous visitor of a public dashboard: pinned apps only, and an app

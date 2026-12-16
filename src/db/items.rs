@@ -250,34 +250,43 @@ pub async fn children(
         .await
 }
 
-/// Tags (id, url) of every item visible to the user, keyed by item id, ordered by tag id
-/// (what Item::tags() yields; used for the `tag-<slug>` tile classes).
+/// A tag of an item: its id, slug and title.
+#[derive(Clone, Debug, FromRow)]
+pub struct ItemTag {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+}
+
+/// The tags of every item visible to the user, keyed by item id, ordered by tag id
+/// (what Item::tags() / parents yields).
 pub async fn tags_by_item(
     pool: &SqlitePool,
     user_id: i64,
-) -> sqlx::Result<HashMap<i64, Vec<(i64, String)>>> {
-    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT DISTINCT it.item_id, i.id, i.url FROM item_tag it JOIN items i ON i.id = it.tag_id \
+) -> sqlx::Result<HashMap<i64, Vec<ItemTag>>> {
+    let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT it.item_id, i.id, i.url, i.title FROM item_tag it JOIN items i ON i.id = it.tag_id \
          WHERE i.deleted_at IS NULL AND (i.user_id = ?1 OR i.user_id = 0) ORDER BY it.item_id, i.id",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
-    let mut map: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
-    for (item, tag, url) in rows {
-        map.entry(item).or_default().push((tag, url));
+    let mut map: HashMap<i64, Vec<ItemTag>> = HashMap::new();
+    for (item, id, url, title) in rows {
+        map.entry(item)
+            .or_default()
+            .push(ItemTag { id, url, title });
     }
     Ok(map)
 }
-
 /// Item::getTagClass from the tags of one item.
-pub fn tag_class(tags: &[(i64, String)]) -> String {
+pub fn tag_class(tags: &[ItemTag]) -> String {
     tags.iter()
-        .map(|(id, url)| {
-            if *id == DASHBOARD_TAG {
+        .map(|t| {
+            if t.id == DASHBOARD_TAG {
                 "0-dash"
             } else {
-                url.as_str()
+                t.url.as_str()
             }
         })
         .filter(|url| crate::db::truthy(Some(url)))
@@ -530,26 +539,6 @@ pub async fn set_tags(
     Ok(())
 }
 
-/// Item::tags() / parents for every item at once: `(tag id, tag title)` of the tags visible to
-/// the user, keyed by item id, ordered by tag id.
-pub async fn tag_titles_by_item(
-    pool: &SqlitePool,
-    user_id: i64,
-) -> sqlx::Result<HashMap<i64, Vec<(i64, String)>>> {
-    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT DISTINCT it.item_id, i.id, i.title FROM item_tag it JOIN items i ON i.id = it.tag_id \
-         WHERE i.deleted_at IS NULL AND (i.user_id = ?1 OR i.user_id = 0) ORDER BY it.item_id, i.id",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    let mut map: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
-    for (item, tag, title) in rows {
-        map.entry(item).or_default().push((tag, title));
-    }
-    Ok(map)
-}
-
 /// `Item::where('type', 1)->pinned()->orderBy('order')` (pintoggle on the home tag).
 pub async fn pinned_tags(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Item>> {
     const SQL: &str = concat!(
@@ -595,7 +584,12 @@ mod tests {
 
     #[test]
     fn tag_classes() {
-        let tags = vec![(0, String::new()), (3, "media".into()), (4, "0".into())];
+        let tag = |id, url: &str| ItemTag {
+            id,
+            url: url.into(),
+            title: String::new(),
+        };
+        let tags = vec![tag(0, ""), tag(3, "media"), tag(4, "0")];
         assert_eq!(tag_class(&tags), "tag-0-dash tag-media");
         assert_eq!(tag_class(&[]), "");
     }

@@ -18,7 +18,7 @@ pub fn enabled() -> bool {
 }
 
 #[derive(Serialize)]
-struct HiveApp {
+struct App {
     id: i64,
     title: String,
     link: String,
@@ -30,9 +30,9 @@ struct HiveApp {
 }
 
 #[derive(Serialize)]
-struct Hive<'a> {
+struct Island<'a> {
     cats: Vec<&'a str>,
-    apps: Vec<HiveApp>,
+    apps: Vec<App>,
 }
 
 /// Tag id and title of every tag the user can see, in dashboard order.
@@ -61,7 +61,7 @@ pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)], stats: b
             .get(&item.id)
             .into_iter()
             .flatten()
-            .filter_map(|(id, _)| order.get(id).copied())
+            .filter_map(|t| order.get(&t.id).copied())
             .min()
     };
     let mut used: Vec<Option<usize>> = apps.iter().map(cat_of).collect();
@@ -82,7 +82,7 @@ pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)], stats: b
         .zip(used.drain(..))
         .map(|(item, c)| {
             let tile = tiles.tile(item);
-            HiveApp {
+            App {
                 id: item.id,
                 title: tile.title,
                 link: tile.link,
@@ -93,7 +93,7 @@ pub fn json(apps: &[Item], tiles: &TileBuilder, tags: &[(i64, String)], stats: b
             }
         })
         .collect();
-    serde_json::to_string(&Hive { cats, apps })
+    serde_json::to_string(&Island { cats, apps })
         .unwrap_or_else(|_| "{\"cats\":[],\"apps\":[]}".into())
         .replace('<', "\\u003C")
 }
@@ -127,15 +127,14 @@ mod tests {
     #[test]
     fn groups_by_first_tag_and_escapes_script_end() {
         let tags = vec![(5, "Media".to_string()), (7, "Security".to_string())];
+        let tag = |id, url: &str| crate::db::items::ItemTag {
+            id,
+            url: url.into(),
+            title: String::new(),
+        };
         let mut by_item = HashMap::new();
-        by_item.insert(
-            1,
-            vec![(0, "home".to_string()), (7, "security".to_string())],
-        );
-        by_item.insert(
-            2,
-            vec![(7, "security".to_string()), (5, "media".to_string())],
-        );
+        by_item.insert(1, vec![tag(0, "home"), tag(7, "security")]);
+        by_item.insert(2, vec![tag(7, "security"), tag(5, "media")]);
         let tiles = TileBuilder {
             lang: "en",
             window_target: None,

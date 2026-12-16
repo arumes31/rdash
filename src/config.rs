@@ -6,7 +6,7 @@ pub struct Config {
     pub config_dir: PathBuf,
     /// The dashboard is the launcher, drawn from the JSON island, rather than Heimdall's tiles
     /// (`RDASH_LAYOUT=tiles`).
-    pub hive: bool,
+    pub launcher: bool,
     /// ruptime's `(url, api key)` (`RDASH_RUPTIME_URL`, `RDASH_RUPTIME_API_KEY`), when both are set.
     pub ruptime: Option<(String, String)>,
 }
@@ -15,7 +15,7 @@ impl Config {
     pub fn new(config_dir: impl AsRef<Path>) -> Self {
         Self {
             config_dir: config_dir.as_ref().to_path_buf(),
-            hive: crate::hive::enabled(),
+            launcher: crate::launcher::enabled(),
             ruptime: crate::uptime::configured(),
         }
     }
