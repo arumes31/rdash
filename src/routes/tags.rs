@@ -16,7 +16,7 @@ use super::items::{
     str_slug, validate_file, validate_title,
 };
 use crate::auth::{AllowPublic, RequireUser, Session};
-use crate::db::items::{self, ItemInput};
+use crate::db::items::{self, Item, ItemInput};
 use crate::state::AppState;
 use crate::uploads::{self, read_input};
 use crate::view::{
@@ -138,6 +138,7 @@ async fn tag_input(
     headers: &HeaderMap,
     body: &[u8],
     base: ItemInput,
+    existing: Option<&Item>,
 ) -> anyhow::Result<Result<ItemInput, super::items::Errors>> {
     let input = read_input(headers, body).await;
     let mut errors = Vec::new();
@@ -150,6 +151,7 @@ async fn tag_input(
     if let Some((data, ext)) = upload {
         it.icon = Some(uploads::store_image(&state.config, "icons", data, ext).await?);
     }
+    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing);
     it.url = str_slug(&it.title);
     Ok(Ok(it))
 }
@@ -165,7 +167,7 @@ async fn store(
         user_id: user.id,
         ..Default::default()
     };
-    match tag_input(&state, &headers, &body, base).await? {
+    match tag_input(&state, &headers, &body, base, None).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
         Ok(mut it) => {
             it.item_type = items::TYPE_TAG;
@@ -188,7 +190,7 @@ async fn update(
     let Some(tag) = find_editable(&state, user.id, id, items::TYPE_TAG).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    match tag_input(&state, &headers, &body, input_of(&tag)).await? {
+    match tag_input(&state, &headers, &body, input_of(&tag), Some(&tag)).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
         Ok(mut it) => {
             // A posted `type` must not turn the tag into an app (its pivots point at it).
@@ -315,7 +317,7 @@ async fn show(
         no_apps,
         sortable,
         uptime: state.config.ruptime.is_some(),
-        hive: None,
+        launcher: None,
         reload_on_pin: false,
         page,
     }))

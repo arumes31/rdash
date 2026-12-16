@@ -59,9 +59,12 @@ async fn embedded(uri: Uri) -> Response {
     let Some(file) = Public::get(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Vite output names carry a content hash, everything else may change on upgrade.
+    // Vite output names carry a content hash, everything else may change on upgrade. rdash's own
+    // launcher files change together with the page that loads them: always revalidated.
     let cache = if path.starts_with("build/assets/") {
         "public, max-age=31536000, immutable"
+    } else if path.starts_with("launcher/") {
+        "no-cache"
     } else {
         "public, max-age=86400"
     };

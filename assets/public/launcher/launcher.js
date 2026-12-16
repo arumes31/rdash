@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var root = document.getElementById('rd-launcher');
-  var island = document.getElementById('rd-hive-data');
+  var island = document.getElementById('rd-launcher-data');
   if (!root || !island) return;
   var data = JSON.parse(island.textContent);
   var NAMES = { up: 'Up', down: 'Down', pending: 'Pending', maintenance: 'Maintenance' };
@@ -61,7 +61,7 @@
     if (live[a.id] != null) c.live.innerHTML = live[a.id];
   }
   function summary() {
-    var n = { up: 0, down: 0, other: 0, none: 0 }, total = 0, seen = 0;
+    var n = { up: 0, down: 0, maintenance: 0, other: 0, none: 0 }, total = 0, seen = 0;
     apps.forEach(function (a) {
       var s = status[a.id];
       n[s ? (s.status in n ? s.status : 'other') : 'none']++;
@@ -72,6 +72,7 @@
     if (monitored) {
       parts.push([n.up + ' Up', 'up']);
       if (n.down) parts.push([n.down + ' Down', 'down']);
+      if (n.maintenance) parts.push([n.maintenance + ' Maintenance']);
       if (n.other) parts.push([n.other + ' Pending']);
       if (n.none) parts.push([n.none + ' Unmonitored']);
     }

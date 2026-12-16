@@ -1,8 +1,8 @@
 <h1 align="center">
   <picture>
-    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=2">
-    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=2">
-    <img src="docs/assets/rdash-hero-dark.png?v=2" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=3">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=3">
+    <img src="docs/assets/rdash-hero-dark.png?v=3" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
   </picture>
 </h1>
 
@@ -243,7 +243,7 @@ src/
   routes/             handlers: dash, items, tags, users, settings, enhanced apps
   db/                 Heimdall schema and queries (items, users, settings, applications)
   enhanced/           native live-stats apps and the Heimdall app list
-  hive.rs, uptime.rs  launcher JSON island, ruptime client
+  launcher.rs, uptime.rs launcher JSON island, ruptime client
   uploads.rs          form parsing, image sniffing, SSRF-guarded fetch
 templates/            askama ports of Heimdall's Blade views
 assets/public/        Heimdall's compiled frontend (vendored) and launcher/ (rdash's own)

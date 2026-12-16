@@ -52,7 +52,7 @@ impl App {
     async fn tiles() -> App {
         let dir = TempDir::new().unwrap();
         let mut config = rdash::config::Config::new(dir.path());
-        config.hive = false;
+        config.launcher = false;
         let router = rdash::router(rdash::build_state_with(config).await.unwrap());
         App {
             dir,
@@ -961,4 +961,71 @@ async fn redirects_back_never_leave_the_site() {
     let res = app.send(req).await;
     assert_eq!(res.status, StatusCode::FOUND);
     assert_eq!(res.location(), "/");
+}
+
+/// Icon files: one still in use survives a replace, an old copy of the edit form cannot lose the
+/// current icon, and a permanent delete removes the file once nothing uses it.
+#[tokio::test]
+async fn icon_files_follow_the_items_that_use_them() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    let icons = app.dir.path().join("www/icons");
+    std::fs::create_dir_all(&icons).unwrap();
+    std::fs::write(icons.join("shared.png"), PNG).unwrap();
+    for id in [20, 21] {
+        insert_item(&db, id, "Twin", true, 0).await;
+    }
+    sqlx::query("UPDATE items SET icon = 'icons/shared.png' WHERE id IN (20, 21)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let icon_of = |id: i64| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT icon FROM items WHERE id = ?")
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+    let token = app.csrf().await;
+    let edit = |icon: &'static str| {
+        vec![
+            Part::Text("_method", "PATCH"),
+            Part::Text("title", "Twin"),
+            Part::Text("url", "https://example.test"),
+            Part::Text("tags[]", "0"),
+            Part::Text("icon", icon),
+        ]
+    };
+
+    // Item 20 gets its own icon: item 21 still uses the shared file.
+    let mut parts = edit("icons/shared.png");
+    parts.push(Part::Text("_token", &token));
+    parts.push(Part::File("file", "new.png", PNG));
+    app.post_multipart("/items/20", &parts).await;
+    let own = icon_of(20).await;
+    assert_ne!(own, "icons/shared.png");
+    assert!(icons.join("shared.png").is_file());
+    assert!(app.dir.path().join("www").join(&own).is_file());
+
+    // An older copy of the form names an icon that is gone: the current one stays.
+    let mut parts = edit("icons/gone.png");
+    parts.push(Part::Text("_token", &token));
+    app.post_multipart("/items/20", &parts).await;
+    assert_eq!(icon_of(20).await, own);
+    assert!(app.dir.path().join("www").join(&own).is_file());
+
+    // Deleted for good: the file goes with its last user.
+    let delete = format!("_token={token}&_method=DELETE");
+    for id in [20, 21] {
+        app.post_form(&format!("/items/{id}"), &delete).await;
+        let res = app
+            .post_form(&format!("/items/{id}"), &format!("{delete}&force=1"))
+            .await;
+        assert_eq!(res.status, StatusCode::FOUND);
+        assert_eq!(icons.join("shared.png").exists(), id == 20);
+    }
+    assert!(!app.dir.path().join("www").join(&own).exists());
 }

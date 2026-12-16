@@ -341,7 +341,7 @@ pub struct Tile {
 pub struct TileBuilder<'a> {
     pub lang: &'a str,
     pub window_target: Option<String>,
-    pub tags: std::collections::HashMap<i64, Vec<(i64, String)>>,
+    pub tags: std::collections::HashMap<i64, Vec<items::ItemTag>>,
 }
 
 impl<'a> TileBuilder<'a> {
@@ -429,7 +429,7 @@ pub struct DashTemplate {
     /// ruptime is configured: tiles show availability from `/uptime.json`.
     pub uptime: bool,
     /// Launcher layout: the JSON island for `launcher.js` instead of the tiles.
-    pub hive: Option<String>,
+    pub launcher: Option<String>,
     /// Launcher mode on an empty dashboard: pinning the first app reloads into the launcher
     /// instead of inserting classic tiles.
     pub reload_on_pin: bool,

@@ -288,6 +288,28 @@ pub async fn remove_stored(config: &Config, rel: &str) {
     }
 }
 
+/// An edit form posts the icon it was opened with. When that file is gone (an older copy of the
+/// form, saved again after the icon was replaced), the item keeps the icon it has now: otherwise it
+/// would point at the missing file and the save would remove the current one.
+pub fn keep_icon_if_missing(
+    config: &Config,
+    icon: &mut Option<String>,
+    existing: Option<&crate::db::items::Item>,
+) {
+    let Some(stored) = existing.map(|i| &i.icon) else {
+        return;
+    };
+    if let Some(posted) = icon.as_deref()
+        && Some(posted) != stored.as_deref()
+        && !config
+            .www_dir()
+            .join(posted.replace("supportedapps", "icons"))
+            .is_file()
+    {
+        *icon = stored.clone();
+    }
+}
+
 /// Removes an upload that a save just replaced, unless something still references it. Call it
 /// after the new value is stored; a failure is only logged, the save itself has worked.
 pub async fn remove_replaced(state: &crate::state::AppState, old: Option<&str>, new: Option<&str>) {

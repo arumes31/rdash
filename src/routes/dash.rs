@@ -36,28 +36,24 @@ async fn dash(
     let db = &state.db;
     let treat_tags_as = page.settings.get("treat_tags_as").unwrap_or("").to_string();
     // The launcher draws its own apps and has no tag filter: only the pin list is shared.
-    let hive_on = state.config.hive;
+    let launcher_on = state.config.launcher;
     let (mut apps, mut categories, mut taglist, mut pinlist) = (vec![], vec![], vec![], None);
-    match treat_tags_as.as_str() {
-        "categories" if !hive_on => categories = items::categories(db, user.id).await?,
-        "categories" => {}
-        "tags" => {
-            if !hive_on {
+    if launcher_on {
+        // The launcher shows every pinned app, whatever its tags: the pin list offers every app.
+        pinlist = Some(items::apps(db, user.id, false).await?);
+    } else {
+        match treat_tags_as.as_str() {
+            "categories" => categories = items::categories(db, user.id).await?,
+            "tags" => {
                 apps = items::apps(db, user.id, true).await?;
                 taglist = items::taglist(db, user.id).await?;
+                pinlist = Some(items::apps(db, user.id, false).await?);
             }
-            pinlist = Some(items::apps(db, user.id, false).await?);
-        }
-        _ => {
-            if !hive_on {
+            _ => {
                 apps = items::dashboard_folders(db, user.id).await?;
+                pinlist = Some(items::pinlist_folders(db, user.id).await?);
             }
-            pinlist = Some(items::pinlist_folders(db, user.id).await?);
         }
-    }
-    // The launcher draws apps only: offer no folders to pin there.
-    if hive_on && let Some(all) = &mut pinlist {
-        all.retain(|i| i.item_type == 0);
     }
     // The pin list names unpinned apps too: only for visitors who may edit.
     if let Some(all) = &pinlist
@@ -67,17 +63,17 @@ async fn dash(
     }
 
     let tiles = TileBuilder::load(&state, &page).await?;
-    let pinned = match hive_on {
+    let pinned = match launcher_on {
         true => items::apps(db, user.id, true).await?,
         false => vec![],
     };
     // No pinned apps: the usual empty page with its "add an item" links, not an empty launcher.
-    let hive = if pinned.is_empty() {
+    let island = if pinned.is_empty() {
         None
     } else {
-        let tags = crate::hive::tags(db, user.id).await?;
+        let tags = crate::launcher::tags(db, user.id).await?;
         // `/get_stats` needs a login; visitors of a public dashboard would only poll for 401s.
-        Some(crate::hive::json(
+        Some(crate::launcher::json(
             &pinned,
             &tiles,
             &tags,
@@ -134,14 +130,14 @@ async fn dash(
     );
     let tpl = DashTemplate {
         default_tag: page.settings.get("default_tag").unwrap_or("").to_string(),
-        has_apps: !sortable.apps.is_empty() || !sortable.categories.is_empty() || hive.is_some(),
+        has_apps: !sortable.apps.is_empty() || !sortable.categories.is_empty() || island.is_some(),
         taglist,
         search_form,
         no_apps,
         sortable,
         uptime: state.config.ruptime.is_some(),
-        reload_on_pin: hive_on && hive.is_none(),
-        hive,
+        reload_on_pin: launcher_on && island.is_none(),
+        launcher: island,
         page,
     };
     Ok(view::render(&tpl))
