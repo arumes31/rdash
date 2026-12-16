@@ -25,6 +25,8 @@
   // Heimdall's homepage search moves into the head, on the right.
   var search = document.querySelector('.searchform');
   if (search) head.appendChild(search);
+  var field = document.querySelector('#search-container input[name=q]');
+  if (field) field.placeholder = 'Search apps or the web\u2026';
   var cols = h('div', 'rdl-cols', root);
   data.cats.forEach(function (name, i) {
     var list = apps.filter(function (a) { return a.cat === i; });

@@ -28,16 +28,24 @@ html:has(.rd-launcher), body:has(.rd-launcher) { background: #0b1020; }
 .rdl-pill.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .rdl-pill .up { color: var(--rdl-up); } .rdl-pill .down { color: var(--rdl-bad); }
 .rdl-head .searchform { margin: 0; padding: 0; width: min(560px, 100%); background: none; box-shadow: none; }
-.rdl-head #search-container { display: flex; gap: 6px; margin: 0; padding: 4px; border: 1px solid var(--rdl-line); border-radius: 999px; background: rgb(255 255 255 / 0.05); box-shadow: none; }
+.rdl-head #search-container { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 4px 4px 44px; position: relative; border: 1px solid var(--rdl-line); border-radius: 999px; background: rgb(255 255 255 / 0.05); box-shadow: none; }
 .rdl-head #search-container select, .rdl-head #search-container input, .rdl-head #search-container button {
   height: 36px; margin: 0; border: 0; border-radius: 999px; background: transparent; color: var(--rdl-ink); font: inherit; font-size: 14px; box-shadow: none;
 }
-.rdl-head #search-container select { flex: none; width: auto; padding: 0 10px; color: var(--rdl-muted); }
+/* Magnifier in front of the field; the provider sits at the end, the Enter key submits. */
+.rdl-head #search-container::before {
+  content: ""; position: absolute; left: 16px; top: 50%; width: 18px; height: 18px; margin-top: -9px; background: var(--rdl-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.rdl-head #search-container select { order: 2; flex: none; width: auto; padding: 0 10px; color: var(--rdl-muted); }
 .rdl-head #search-container select option { color: #111; }
-.rdl-head #search-container input { flex: 1; min-width: 0; padding: 0 12px; outline: none; }
+.rdl-head #search-container input { flex: 1; min-width: 0; padding: 0 4px; outline: none; font-size: 15px; }
 .rdl-head #search-container:focus-within { border-color: var(--rdl-maint); box-shadow: 0 0 0 2px rgb(122 162 255 / 0.35); }
 .rdl-head #search-container input::placeholder { color: var(--rdl-muted); }
-.rdl-head #search-container button { flex: none; padding: 0 16px; background: var(--rdl-glass-2); cursor: pointer; }
+.rdl-head #search-container button { display: none; }
+/* Heimdall's hidden pin drawer holds every app; without its own scroll it made the page taller than the launcher. */
+#app:has(.rd-launcher) .sidenav { overflow-y: auto; }
 .rdl-cols { columns: 2 560px; column-gap: 32px; }
 .rdl-grp { break-inside: avoid; margin-bottom: 28px; }
 .rdl-grp h2 { margin: 0 0 12px; font-size: 18px; font-weight: 500; color: var(--rdl-ink); }
