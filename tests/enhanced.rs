@@ -482,6 +482,19 @@ async fn appload_returns_what_the_item_form_reads() {
     assert_eq!(app.get("/single/missing").await.1, "null");
     assert_eq!(app.get("/single/private1").await.0, StatusCode::OK);
     assert!(app.get("/single/private1").await.1.contains("My App"));
+    // Sent as text/html: a list entry must not be able to carry markup.
+    insert_app(
+        &app.db,
+        "evil",
+        "<img src=x onerror=alert(1)>",
+        None,
+        "icons/mine.png",
+    )
+    .await;
+    let body = app.get("/single/evil").await.1;
+    assert!(!body.contains('<'), "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["name"], "<img src=x onerror=alert(1)>");
 }
 
 #[tokio::test]

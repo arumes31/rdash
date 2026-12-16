@@ -35,7 +35,7 @@ async fn dash(
     let mut page = Page::load(&state, &session, &user, "dash").await?;
     let db = &state.db;
     let treat_tags_as = page.settings.get("treat_tags_as").unwrap_or("").to_string();
-    // The honeycomb draws its own apps and has no tag filter: only the pin list is shared.
+    // The launcher draws its own apps and has no tag filter: only the pin list is shared.
     let hive_on = state.config.hive;
     let (mut apps, mut categories, mut taglist, mut pinlist) = (vec![], vec![], vec![], None);
     match treat_tags_as.as_str() {
@@ -55,7 +55,7 @@ async fn dash(
             pinlist = Some(items::pinlist_folders(db, user.id).await?);
         }
     }
-    // The honeycomb draws apps only: offer no folders to pin there.
+    // The launcher draws apps only: offer no folders to pin there.
     if hive_on && let Some(all) = &mut pinlist {
         all.retain(|i| i.item_type == 0);
     }
@@ -71,7 +71,7 @@ async fn dash(
         true => items::apps(db, user.id, true).await?,
         false => vec![],
     };
-    // No pinned apps: the usual empty page with its "add an item" links, not an empty honeycomb.
+    // No pinned apps: the usual empty page with its "add an item" links, not an empty launcher.
     let hive = if pinned.is_empty() {
         None
     } else {
@@ -139,10 +139,9 @@ async fn dash(
         search_form,
         no_apps,
         sortable,
-        uptime: crate::uptime::configured().is_some(),
+        uptime: state.config.ruptime.is_some(),
         reload_on_pin: hive_on && hive.is_none(),
         hive,
-        launcher: state.config.launcher,
         page,
     };
     Ok(view::render(&tpl))

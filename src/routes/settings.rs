@@ -283,6 +283,15 @@ async fn edit(
     }))
 }
 
+/// The user's current upload of an image setting, to remove once a new value replaced it.
+async fn old_image(state: &AppState, s: &Setting, user_id: i64) -> sqlx::Result<Option<String>> {
+    if s.setting_type != "image" {
+        return Ok(None);
+    }
+    let settings = settings::effective(&state.db, user_id).await?;
+    Ok(settings.get(&s.key).map(str::to_string))
+}
+
 async fn update(
     State(state): State<AppState>,
     session: Session,
@@ -323,7 +332,9 @@ async fn update(
     } else {
         form.s("value")
     };
+    let old = old_image(&state, &s, user.id).await?;
     settings::set_user_value(&state.db, s.id, user.id, value.as_deref()).await?;
+    uploads::remove_replaced(&state, old.as_deref(), value.as_deref()).await;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.setting_updated"));
     Ok(view::redirect("/settings"))
 }
@@ -338,7 +349,9 @@ async fn clear(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     if !s.system {
+        let old = old_image(&state, &s, user.id).await?;
         settings::set_user_value(&state.db, s.id, user.id, Some("")).await?;
+        uploads::remove_replaced(&state, old.as_deref(), None).await;
     }
     let lang = view::language(&state, &session).await?;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.setting_updated"));

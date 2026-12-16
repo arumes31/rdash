@@ -21,7 +21,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_urlencoded = "0.7.1"
 serde_yaml_ng = "0.10.0"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "chrono"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 time = "0.3.55"
 tokio = { version = "1.54.1", features = ["full"] }
 tower = "0.5.3"

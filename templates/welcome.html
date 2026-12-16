@@ -12,11 +12,7 @@
 {{ search_form|safe }}
 
     {%- if let Some(data) = hive %}
-    {%- if launcher %}
     <div id="rd-launcher" class="rd-launcher" data-uptime="{{ uptime }}"></div>
-    {%- else %}
-    <div id="rd-hive" class="rd-hive" data-uptime="{{ uptime }}"></div>
-    {%- endif %}
     <script type="application/json" id="rd-hive-data">{{ data|safe }}</script>
     {%- else if has_apps %}
 {{ sortable|safe }}
@@ -34,12 +30,9 @@
 {% endblock %}
 
 {% block scripts %}
-{%- if hive.is_some() && launcher %}
+{%- if hive.is_some() %}
 <link rel="stylesheet" href="/launcher/launcher.css">
 <script src="/launcher/launcher.js" defer></script>
-{%- else if hive.is_some() %}
-<link rel="stylesheet" href="/hive/hive.css">
-<script src="/hive/hive.js" defer></script>
 {%- else if uptime %}
 <style>
 .rd-up{display:flex;align-items:center;gap:5px;font-size:11px;opacity:.9;margin-top:2px}

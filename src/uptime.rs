@@ -116,8 +116,10 @@ fn host(url: &str) -> Option<String> {
 }
 
 /// The monitor for an item: same host (a same-named one first), else the same name.
-/// Paused monitors are skipped.
-pub fn pick<'a>(item: &Item, monitors: &'a [Monitor]) -> Option<&'a Monitor> {
+/// Paused monitors are skipped. `alone`: no other app of the user is on this host. Monitors carry
+/// no port, so an app that shares its host (`ip:8989`, `ip:7878`) only matches by name, never
+/// another app's monitor.
+pub fn pick<'a>(item: &Item, monitors: &'a [Monitor], alone: bool) -> Option<&'a Monitor> {
     let title = norm(&item.title);
     let live = || monitors.iter().filter(|m| m.active);
     let same_name = |m: &&Monitor| !title.is_empty() && norm(&m.name) == title;
@@ -125,15 +127,21 @@ pub fn pick<'a>(item: &Item, monitors: &'a [Monitor]) -> Option<&'a Monitor> {
         let mut by_host =
             live().filter(|m| m.host.as_deref().map(str::to_ascii_lowercase) == Some(h.clone()));
         let first = by_host.next();
-        if let Some(m) = first.into_iter().chain(by_host).find(same_name).or(first) {
+        let fallback = first.filter(|_| alone);
+        if let Some(m) = first
+            .into_iter()
+            .chain(by_host)
+            .find(same_name)
+            .or(fallback)
+        {
             return Some(m);
         }
     }
     live().find(same_name)
 }
 
-pub fn status_of(item: &Item, monitors: &[Monitor]) -> Option<ItemStatus> {
-    let m = pick(item, monitors)?;
+pub fn status_of(item: &Item, monitors: &[Monitor], alone: bool) -> Option<ItemStatus> {
+    let m = pick(item, monitors, alone)?;
     Some(ItemStatus {
         status: match m.status {
             Some(0) => "down",
@@ -152,15 +160,21 @@ pub async fn uptime_json(
     State(state): State<AppState>,
     AllowPublic(user): AllowPublic,
 ) -> Result<Json<HashMap<i64, ItemStatus>>, AppError> {
-    let Some((url, key)) = configured() else {
+    let Some((url, key)) = &state.config.ruptime else {
         return Ok(Json(HashMap::new()));
     };
-    let list = monitors(&state.http, &url, &key).await;
+    let list = monitors(&state.http, url, key).await;
+    let apps = items::apps(&state.db, user.id, false).await?;
+    let mut on_host: HashMap<String, usize> = HashMap::new();
+    for h in apps.iter().filter_map(|i| host(&i.url)) {
+        *on_host.entry(h).or_default() += 1;
+    }
+    let alone = |i: &Item| host(&i.url).is_none_or(|h| on_host[&h] == 1);
     // Every dashboard view shows pinned apps only, so anonymous visitors must not learn about the rest.
-    let apps = items::apps(&state.db, user.id, true).await?;
     Ok(Json(
         apps.iter()
-            .filter_map(|i| status_of(i, &list).map(|s| (i.id, s)))
+            .filter(|i| i.pinned)
+            .filter_map(|i| status_of(i, &list, alone(i)).map(|s| (i.id, s)))
             .collect(),
     ))
 }
@@ -194,7 +208,7 @@ mod tests {
     #[test]
     fn keeps_non_ascii_names() {
         let m = [mon("東京", Some("a.example"), Some(1), true)];
-        assert!(pick(&item("東京", "https://b.example"), &m).is_some());
+        assert!(pick(&item("東京", "https://b.example"), &m, true).is_some());
     }
 
     fn mon(name: &str, host: Option<&str>, status: Option<u8>, active: bool) -> Monitor {
@@ -219,33 +233,41 @@ mod tests {
         ];
         // Several monitors on one host: the same-named one wins.
         assert_eq!(
-            status_of(&item("Cloud", "https://Cloud.example.com/x"), &ms)
+            status_of(&item("Cloud", "https://Cloud.example.com/x"), &ms, true)
                 .unwrap()
                 .status,
             "down"
         );
         assert_eq!(
-            pick(&item("Files", "https://cloud.example.com"), &ms)
+            pick(&item("Files", "https://cloud.example.com"), &ms, true)
                 .unwrap()
                 .name,
             "Cloud web"
         );
         assert_eq!(
-            pick(&item("Media", "http://10.0.0.5:32400/web"), &ms)
+            pick(&item("Media", "http://10.0.0.5:32400/web"), &ms, true)
                 .unwrap()
                 .name,
             "Plex"
         );
         // No host match: by name, ignoring case and punctuation.
         assert_eq!(
-            status_of(&item("grafana", "https://g.example.com"), &ms)
+            status_of(&item("grafana", "https://g.example.com"), &ms, true)
                 .unwrap()
                 .status,
             "maintenance"
         );
         // Paused monitors and unknown apps give nothing.
-        assert!(pick(&item("Old", "https://old.example.com"), &ms).is_none());
-        assert!(pick(&item("Nope", "not a url"), &ms).is_none());
+        assert!(pick(&item("Old", "https://old.example.com"), &ms, true).is_none());
+        assert!(pick(&item("Nope", "not a url"), &ms, true).is_none());
+        // An app that shares its host with another app never takes a differently named monitor.
+        assert!(pick(&item("Files", "https://cloud.example.com:8443"), &ms, false).is_none());
+        assert_eq!(
+            pick(&item("Cloud", "https://cloud.example.com:8443"), &ms, false)
+                .unwrap()
+                .name,
+            "Cloud"
+        );
     }
 
     #[test]

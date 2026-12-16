@@ -7,8 +7,7 @@
 ARG RUST_IMAGE=rust:1.100.1-alpine3.24
 
 FROM ${RUST_IMAGE} AS chef
-# cmake, clang, perl, make: aws-lc-rs (rustls' default provider) builds C/asm code
-RUN apk add --no-cache musl-dev cmake clang perl make \
+RUN apk add --no-cache musl-dev \
  && cargo install cargo-chef --locked --version 0.1.78
 WORKDIR /src
 
@@ -41,6 +40,5 @@ ENV RDASH_LISTEN=0.0.0.0:80 \
 USER 1000:1000
 EXPOSE 80
 VOLUME /config
-# /health is rate limited to 30 requests a minute, as in Heimdall: keep the interval >= 30s
 HEALTHCHECK --interval=60s --timeout=5s --start-period=10s --retries=3 CMD ["/rdash", "healthcheck"]
 ENTRYPOINT ["/rdash"]

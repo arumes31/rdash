@@ -264,13 +264,14 @@ async fn check_app_list(
 }
 
 /// `single/{appid}`: the list entry with its class, or `null` (no login, like Heimdall,
-/// which returns the object from a route closure: PHP JSON sent as text/html).
+/// which returns the object from a route closure: PHP JSON sent as text/html). The list comes from
+/// another site, so `<`, `>` and `&` are escaped: the JSON is the same, but it is never markup.
 async fn single(
     State(state): State<AppState>,
     Path(appid): Path<String>,
 ) -> Result<Response, AppError> {
     let app = applist::single(&state, &appid).await?;
-    Ok(Html(crate::routes::items::php_json(&app)).into_response())
+    Ok(Html(crate::routes::items::script_json(&app)).into_response())
 }
 
 /// `view/{name_view}`: only `<App>.config`, the empty config form app.js loads.

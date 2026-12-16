@@ -194,6 +194,7 @@ async fn update(
             // A posted `type` must not turn the tag into an app (its pivots point at it).
             it.item_type = items::TYPE_TAG;
             items::update(&state.db, tag.id, &it).await?;
+            uploads::remove_replaced(&state, tag.icon.as_deref(), it.icon.as_deref()).await;
             flash(&state, &session, "app.alert.success.tag_updated").await?;
             Ok(view::redirect("/"))
         }
@@ -313,9 +314,8 @@ async fn show(
         search_form,
         no_apps,
         sortable,
-        uptime: crate::uptime::configured().is_some(),
+        uptime: state.config.ruptime.is_some(),
         hive: None,
-        launcher: false,
         reload_on_pin: false,
         page,
     }))

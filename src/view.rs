@@ -428,11 +428,9 @@ pub struct DashTemplate {
     pub sortable: SortableTemplate,
     /// ruptime is configured: tiles show availability from `/uptime.json`.
     pub uptime: bool,
-    /// Launcher or honeycomb layout: the JSON island for `launcher.js` or `hive.js` instead of the tiles.
+    /// Launcher layout: the JSON island for `launcher.js` instead of the tiles.
     pub hive: Option<String>,
-    /// The island is drawn by `launcher.js` (else `hive.js`).
-    pub launcher: bool,
-    /// Honeycomb mode on an empty dashboard: pinning the first app reloads into the honeycomb
+    /// Launcher mode on an empty dashboard: pinning the first app reloads into the launcher
     /// instead of inserting classic tiles.
     pub reload_on_pin: bool,
 }

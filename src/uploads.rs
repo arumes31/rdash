@@ -288,6 +288,19 @@ pub async fn remove_stored(config: &Config, rel: &str) {
     }
 }
 
+/// Removes an upload that a save just replaced, unless something still references it. Call it
+/// after the new value is stored; a failure is only logged, the save itself has worked.
+pub async fn remove_replaced(state: &crate::state::AppState, old: Option<&str>, new: Option<&str>) {
+    let Some(old) = old.filter(|o| !o.is_empty() && Some(*o) != new) else {
+        return;
+    };
+    match crate::db::upload_in_use(&state.db, old).await {
+        Ok(false) => remove_stored(&state.config, old).await,
+        Ok(true) => {}
+        Err(e) => tracing::warn!("checking replaced upload {old}: {e}"),
+    }
+}
+
 /// Why a guarded fetch was refused (Heimdall's BlockedUrlException).
 #[derive(Debug)]
 pub struct Blocked(pub &'static str);
