@@ -55,8 +55,8 @@ pub fn configured() -> Option<(String, String)> {
     Some((url, key))
 }
 
-/// When the list was fetched, and the list.
-type Cached = Mutex<Option<(Instant, Vec<Monitor>)>>;
+/// When the list was fetched, from which ruptime URL, and the list.
+type Cached = Mutex<Option<(Instant, String, Vec<Monitor>)>>;
 
 fn cache() -> &'static Cached {
     static C: OnceLock<Cached> = OnceLock::new();
@@ -66,7 +66,8 @@ fn cache() -> &'static Cached {
 /// The monitor list, fresh at most [`TTL`] ago. A failed fetch keeps the last good list.
 async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> {
     let mut c = cache().lock().await;
-    if let Some((at, list)) = c.as_ref()
+    if let Some((at, from, list)) = c.as_ref()
+        && from == url
         && at.elapsed() < TTL
     {
         return list.clone();
@@ -88,14 +89,18 @@ async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> 
     .await;
     match fetched {
         Some(r) => {
-            *c = Some((Instant::now(), r.uptime.clone()));
+            *c = Some((Instant::now(), url.to_string(), r.uptime.clone()));
             r.uptime
         }
         None => {
             // Not logged with the URL in case it carries credentials; retry after the TTL.
             tracing::warn!("ruptime status fetch failed");
-            let old = c.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-            *c = Some((Instant::now(), old.clone()));
+            let old = c
+                .as_ref()
+                .filter(|(_, from, _)| from == url)
+                .map(|(_, _, l)| l.clone())
+                .unwrap_or_default();
+            *c = Some((Instant::now(), url.to_string(), old.clone()));
             old
         }
     }

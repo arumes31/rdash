@@ -2,7 +2,7 @@
   <picture>
     <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=2">
     <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=2">
-    <img src="docs/assets/rdash-hero-dark.png?v=2" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to a honeycomb of app hexes outlined by their uptime rings">
+    <img src="docs/assets/rdash-hero-dark.png?v=2" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
   </picture>
 </h1>
 

@@ -1107,7 +1107,14 @@ async fn search_items(
     let mut out = Vec::new();
     let mut all_tags = items::tag_titles_by_item(&state.db, user.id).await?;
     for a in items::apps(&state.db, user.id, false).await? {
-        let tags = other_tags(all_tags.remove(&a.id));
+        // A tag titled like the home tag's translation key prints translated (Item::title accessor).
+        let tags = other_tags(all_tags.remove(&a.id))
+            .into_iter()
+            .map(|t| match t.as_str() {
+                "app.dashboard" => state.i18n.t(&lang, "app.dashboard"),
+                _ => t,
+            })
+            .collect();
         out.push(LauncherItem {
             id: a.id,
             title: a.display_title(&lang),
