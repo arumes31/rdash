@@ -5,3 +5,9 @@ graphify-out/
 .env
 compat/.work/
 .claude/
+# Promo video: generator, downloads and rendered media stay local.
+/promo/
+*.mp4
+*.mov
+*.webm
+*.wav
