@@ -28,7 +28,7 @@ html:has(.rd-launcher), body:has(.rd-launcher) { background: #0b1020; }
 .rdl-pill.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .rdl-pill .up { color: var(--rdl-up); } .rdl-pill .down { color: var(--rdl-bad); }
 .rdl-head .searchform { margin: 0; padding: 0; width: min(560px, 100%); background: none; box-shadow: none; }
-.rdl-head #search-container { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 4px 4px 44px; position: relative; border: 1px solid var(--rdl-line); border-radius: 999px; background: rgb(255 255 255 / 0.05); box-shadow: none; }
+.rdl-head #search-container { display: flex; width: 100%; box-sizing: border-box; align-items: center; gap: 6px; margin: 0; padding: 4px 4px 4px 44px; position: relative; border: 1px solid var(--rdl-line); border-radius: 999px; background: rgb(255 255 255 / 0.05); box-shadow: none; }
 .rdl-head #search-container select, .rdl-head #search-container input, .rdl-head #search-container button {
   height: 36px; margin: 0; border: 0; border-radius: 999px; background: transparent; color: var(--rdl-ink); font: inherit; font-size: 14px; box-shadow: none;
 }

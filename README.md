@@ -162,7 +162,9 @@ as in Heimdall.
 - With ruptime, the head shows the average uptime and counts the apps that are up, down and not
   monitored; every card has a status dot, a card that is down turns red, and its tooltip has the
   uptime and ping. Enhanced apps show their live stats under the name.
-- The homepage search with the *tiles* provider fades out apps that do not match.
+- The head always has a search box. It filters the apps; with the homepage search on in the
+  settings it is Heimdall's search form, so the other providers work too (*tiles* fades out apps
+  that do not match).
 
 ### Availability from ruptime
 

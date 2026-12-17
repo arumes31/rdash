@@ -23,10 +23,21 @@
   h('h1', null, line, document.title || 'Dashboard');
   var online = h('span', 'rdl-pill ok', line), sum = h('span', 'rdl-pill', line);
   // Heimdall's homepage search moves into the head, on the right.
-  var search = document.querySelector('.searchform');
-  if (search) head.appendChild(search);
+  // With homepage search off in the settings there is no form: the launcher then
+  // brings its own box, which only filters the apps.
+  var search = document.querySelector('.searchform'), own = !search;
+  if (own) {
+    search = h('div', 'searchform');
+    var box = h('div', 'input-container', search);
+    box.id = 'search-container';
+    var prov = h('input', null, box);
+    prov.type = 'hidden'; prov.name = 'provider'; prov.value = 'tiles';
+    var q = h('input', 'homesearch', box);
+    q.type = 'text'; q.name = 'q'; q.setAttribute('aria-label', 'Search apps');
+  }
+  head.appendChild(search);
   var field = document.querySelector('#search-container input[name=q]');
-  if (field) field.placeholder = 'Search apps or the web\u2026';
+  if (field) field.placeholder = own ? 'Search apps\u2026' : 'Search apps or the web\u2026';
   var cols = h('div', 'rdl-cols', root);
   data.cats.forEach(function (name, i) {
     var list = apps.filter(function (a) { return a.cat === i; });
