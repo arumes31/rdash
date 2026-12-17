@@ -23,6 +23,8 @@ foreach (glob("/lang/*/app.php") as $f) {
 
 # rdash's own files under assets/public (the launcher) are not Heimdall's: restore them.
 git -C "$root" checkout -- assets/public/launcher
+# The installed app is named rdash, not Heimdall.
+sed -i 's|"name": "Heimdall"|"name": "rdash"|' "$pub/manifest.json"
 echo "Re-apply rdash's bundle patches: itemImport updateStatus (textContent, no console.log) and" >&2
 echo "live-stats polling that retries after an error (createUpdateJob catch), and the pin list" >&2
 echo "reload on #sortable[data-reload-on-pin] (launcher):" >&2
