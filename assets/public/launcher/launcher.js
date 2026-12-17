@@ -133,6 +133,12 @@
       if (e.target.closest && e.target.closest('#search-container')) filter();
     });
   });
+  // Enter in the launcher's own box opens the first app that matches.
+  if (own) field.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || field.value === '') return;
+    var hit = apps.filter(function (a) { return tiles[a.id] && !tiles[a.id].link.classList.contains('rdl-off'); })[0];
+    if (hit) tiles[hit.id].link.click();
+  });
   tick();
   summary();
   filter();
