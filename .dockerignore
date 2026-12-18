@@ -13,3 +13,4 @@ Dockerfile
 .dockerignore
 # the image's pinned toolchain builds it; the file would make rustup fetch "stable"
 rust-toolchain.toml
+promo
