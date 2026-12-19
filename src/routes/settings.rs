@@ -314,6 +314,9 @@ async fn update(
     if s.system {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
+    if s.key == "custom_js" && !crate::auth::can_manage_shared(&user, &session) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
     let form = read_input(&headers, &body).await;
     let value = if s.setting_type == "image" {
         let Some(Upload::Data(file)) = form.file("value") else {
@@ -348,6 +351,9 @@ async fn clear(
     let Some(s) = settings::find(&state.db, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
+    if s.key == "custom_js" && !crate::auth::can_manage_shared(&user, &session) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
     if !s.system {
         let old = old_image(&state, &s, user.id).await?;
         settings::set_user_value(&state.db, s.id, user.id, Some("")).await?;

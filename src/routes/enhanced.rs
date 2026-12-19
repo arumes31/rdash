@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::auth::{RequireUser, Session};
+use crate::auth::{RequireSignedIn, RequireUser, Session};
 use crate::db::items::Item;
 use crate::db::{items, settings};
 use crate::enhanced::{self, Upstream, applist};
@@ -58,7 +58,7 @@ fn inactive() -> Response {
 /// `getStats`: always 200 JSON; unknown, disabled or failing apps give the empty tile.
 async fn get_stats(
     State(state): State<AppState>,
-    RequireUser(user): RequireUser,
+    RequireSignedIn(user): RequireSignedIn,
     Path(id): Path<String>,
 ) -> Result<Response, AppError> {
     // A dashboard polls each live app every 30 s, in every open tab.
@@ -77,10 +77,14 @@ async fn get_stats(
     if !item.enabled() {
         return Ok(inactive());
     }
-    let skip_tls = settings::effective(&state.db, user.id)
+    let skip_tls = settings::effective(&state.db, item.user_id)
         .await?
         .is_true("skip_tls_verification");
-    let up = Upstream::new(enhanced::item_config(&item), &state.http, skip_tls);
+    let up = Upstream::new(
+        enhanced::item_config(&item),
+        &state.config.integration_origins,
+        skip_tls,
+    );
     Ok(match app.livestats(&up).await {
         Ok(stats) => Json(LiveStats {
             status: stats.status,
@@ -99,7 +103,8 @@ async fn get_stats(
 /// with the app's test message as text.
 async fn test_config(
     State(state): State<AppState>,
-    RequireUser(user): RequireUser,
+    RequireSignedIn(user): RequireSignedIn,
+    session: Session,
     body: Bytes,
 ) -> Result<Response, AppError> {
     if limited(&state, "test", user.id, 30) {
@@ -125,6 +130,8 @@ async fn test_config(
     if !missing.is_empty()
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
+        && item.appid.as_deref() == Some(app.appid())
+        && (item.user_id == user.id || crate::auth::can_manage_shared(&user, &session))
     {
         let stored = enhanced::item_config(&item);
         if stored.get("url").map(php_string) == Some(get("url")) {
@@ -138,7 +145,7 @@ async fn test_config(
     let skip_tls = settings::effective(&state.db, user.id)
         .await?
         .is_true("skip_tls_verification");
-    let up = Upstream::new(data, &state.http, skip_tls);
+    let up = Upstream::new(data, &state.config.integration_origins, skip_tls);
     // The message can quote the upstream: plain text, never HTML in the dashboard's origin.
     Ok((
         [

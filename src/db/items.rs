@@ -426,10 +426,10 @@ pub async fn update<'e>(
     db: impl sqlx::SqliteExecutor<'e>,
     id: i64,
     it: &ItemInput,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let written = sqlx::query(
         "UPDATE items SET title = ?, colour = ?, icon = ?, url = ?, description = ?, pinned = ?, type = ?, \
-         class = ?, appid = ?, appdescription = ?, role = ?, updated_at = datetime('now') WHERE id = ?",
+         class = ?, appid = ?, appdescription = ?, role = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
     )
     .bind(&it.title)
     .bind(&it.colour)
@@ -443,69 +443,78 @@ pub async fn update<'e>(
     .bind(&it.appdescription)
     .bind(&it.role)
     .bind(id)
+    .bind(it.user_id)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
-pub async fn set_pinned(pool: &SqlitePool, id: i64, pinned: bool) -> sqlx::Result<()> {
-    sqlx::query("UPDATE items SET pinned = ?, updated_at = datetime('now') WHERE id = ?")
+pub async fn set_pinned(pool: &SqlitePool, item: &Item, pinned: bool) -> sqlx::Result<bool> {
+    let written = sqlx::query("UPDATE items SET pinned = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
         .bind(pinned)
-        .bind(id)
+        .bind(item.id)
+        .bind(item.user_id)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
 /// Flips `pinned` in one statement, so concurrent toggles cannot cancel each other out.
-pub async fn toggle_pinned(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE items SET pinned = CASE WHEN pinned THEN 0 ELSE 1 END, updated_at = datetime('now') WHERE id = ?",
+pub async fn toggle_pinned(pool: &SqlitePool, item: &Item) -> sqlx::Result<bool> {
+    let written = sqlx::query(
+        "UPDATE items SET pinned = CASE WHEN pinned THEN 0 ELSE 1 END, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
     )
-    .bind(id)
+    .bind(item.id)
+    .bind(item.user_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
 pub async fn set_order<'e>(
     db: impl sqlx::SqliteExecutor<'e>,
     id: i64,
+    owner: i64,
     order: i64,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE items SET \"order\" = ?, updated_at = datetime('now') WHERE id = ?")
+    sqlx::query("UPDATE items SET \"order\" = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
         .bind(order)
         .bind(id)
+        .bind(owner)
         .execute(db)
         .await?;
     Ok(())
 }
 
-pub async fn soft_delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE items SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+pub async fn soft_delete(pool: &SqlitePool, item: &Item) -> sqlx::Result<bool> {
+    let written = sqlx::query(
+        "UPDATE items SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
     )
-    .bind(id)
+    .bind(item.id)
+    .bind(item.user_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
-pub async fn restore(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
-    sqlx::query("UPDATE items SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ?")
-        .bind(id)
+pub async fn restore(pool: &SqlitePool, item: &Item) -> sqlx::Result<bool> {
+    let written = sqlx::query("UPDATE items SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL")
+        .bind(item.id)
+        .bind(item.user_id)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
 /// Permanent delete of a trashed row; item_tag rows go with it (ON DELETE CASCADE).
 /// False when the row is not (or no longer) in the trash.
-pub async fn force_delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
-    let res = sqlx::query("DELETE FROM items WHERE id = ? AND deleted_at IS NOT NULL")
-        .bind(id)
-        .execute(pool)
-        .await?;
+pub async fn force_delete(pool: &SqlitePool, item: &Item) -> sqlx::Result<bool> {
+    let res =
+        sqlx::query("DELETE FROM items WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL")
+            .bind(item.id)
+            .bind(item.user_id)
+            .execute(pool)
+            .await?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -567,15 +576,16 @@ pub async fn find_tag_by_title(
 }
 
 /// `children()->attach($item)`: adds one item_tag row.
-pub async fn attach(pool: &SqlitePool, tag_id: i64, item_id: i64) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO item_tag (item_id, tag_id, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+pub async fn attach(pool: &SqlitePool, tag_id: i64, item: &Item) -> sqlx::Result<bool> {
+    let written = sqlx::query(
+        "INSERT INTO item_tag (item_id, tag_id, created_at, updated_at) SELECT id, ?, datetime('now'), datetime('now') FROM items WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
     )
-    .bind(item_id)
     .bind(tag_id)
+    .bind(item.id)
+    .bind(item.user_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(written.rows_affected() != 0)
 }
 
 #[cfg(test)]

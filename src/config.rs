@@ -9,6 +9,10 @@ pub struct Config {
     pub launcher: bool,
     /// ruptime's `(url, api key)` (`RDASH_RUPTIME_URL`, `RDASH_RUPTIME_API_KEY`), when both are set.
     pub ruptime: Option<(String, String)>,
+    /// Explicit operator-controlled network targets for enhanced apps.
+    pub integration_origins: Vec<reqwest::Url>,
+    /// Operator opt-in before any saved dashboard JavaScript may run.
+    pub allow_admin_js: bool,
 }
 
 impl Config {
@@ -17,6 +21,12 @@ impl Config {
             config_dir: config_dir.as_ref().to_path_buf(),
             launcher: crate::launcher::enabled(),
             ruptime: crate::uptime::configured(),
+            integration_origins: std::env::var("RDASH_INTEGRATION_ORIGINS")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(integration_origin)
+                .collect(),
+            allow_admin_js: std::env::var("RDASH_ALLOW_ADMIN_JS").as_deref() == Ok("true"),
         }
     }
 
@@ -37,6 +47,19 @@ impl Config {
     pub fn searchproviders_path(&self) -> PathBuf {
         self.www_dir().join("searchproviders.yaml")
     }
+}
+
+/// Only an HTTP(S) origin, never credentials, path/query or a wildcard.
+pub(crate) fn integration_origin(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|host| !host.contains('*'))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
 }
 
 pub fn listen_addr() -> String {

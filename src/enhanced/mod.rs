@@ -107,16 +107,20 @@ pub fn destination(cfg: &Map<String, Value>, item_url: &str) -> String {
     }
 }
 
-/// Client that skips certificate checks (`ignore_tls` / `skip_tls_verification`), built once.
-fn insecure_client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
+/// Restricted clients: no proxy environment or redirects that could change the
+/// destination after it was approved. Preserve optional local self-signed TLS.
+fn integration_client(insecure: bool) -> reqwest::Client {
+    static VERIFIED: OnceLock<reqwest::Client> = OnceLock::new();
+    static INSECURE: OnceLock<reqwest::Client> = OnceLock::new();
+    (if insecure { &INSECURE } else { &VERIFIED })
         .get_or_init(|| {
             reqwest::Client::builder()
                 .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
-                .tls_danger_accept_invalid_certs(true)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .tls_danger_accept_invalid_certs(insecure)
                 .build()
-                .expect("TLS client")
+                .expect("integration HTTP client")
         })
         .clone()
 }
@@ -125,6 +129,7 @@ fn insecure_client() -> reqwest::Client {
 pub struct Upstream {
     cfg: Map<String, Value>,
     client: reqwest::Client,
+    origins: Vec<reqwest::Url>,
 }
 
 /// A finished upstream request (Guzzle with `http_errors => false`).
@@ -142,14 +147,13 @@ impl Reply {
 
 impl Upstream {
     /// `skip_tls` is Heimdall's global `skip_tls_verification` setting.
-    pub fn new(cfg: Map<String, Value>, client: &reqwest::Client, skip_tls: bool) -> Self {
+    pub fn new(cfg: Map<String, Value>, origins: &[reqwest::Url], skip_tls: bool) -> Self {
         let insecure = skip_tls || cfg.get("ignore_tls").is_some_and(php_bool);
-        let client = if insecure {
-            insecure_client()
-        } else {
-            client.clone()
-        };
-        Upstream { cfg, client }
+        Upstream {
+            cfg,
+            client: integration_client(insecure),
+            origins: origins.to_vec(),
+        }
     }
 
     /// A config value as PHP prints it; empty when missing.
@@ -171,10 +175,19 @@ impl Upstream {
     }
 
     /// `execute()`: None when the request failed (Heimdall returns null and logs).
-    /// Only http(s) URLs are fetched; errors are not logged since URLs can carry API keys.
+    /// Only operator-approved exact origins are fetched; URLs may carry API
+    /// keys, so neither the URL nor transport errors are logged.
     pub async fn send(&self, req: reqwest::RequestBuilder) -> Option<Reply> {
         let req = req.build().ok()?;
-        if !matches!(req.url().scheme(), "http" | "https") {
+        let url = req.url();
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !self
+                .origins
+                .iter()
+                .any(|origin| origin.origin() == url.origin())
+        {
             return None;
         }
         let res = self.client.execute(req).await.ok()?;
