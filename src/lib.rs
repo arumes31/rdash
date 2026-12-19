@@ -129,7 +129,7 @@ pub async fn secure_fresh_admin(
     )
     .fetch_one(&state.db)
     .await?;
-    if !untouched && !(lacks_password && supplied.is_some()) {
+    if !(untouched || lacks_password && supplied.is_some()) {
         return Ok(AdminSetup::InUse);
     }
     let (password, setup) = match supplied {

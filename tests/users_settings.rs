@@ -387,6 +387,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
 #[tokio::test]
 async fn settings_round_trip_into_setting_user() {
     let mut app = App::new().await;
+    app.login_admin().await;
     let list = app.get("/settings").await.body;
     assert!(list.contains("Appearance") && list.contains(r#"href="/settings/edit/3""#));
     assert!(
