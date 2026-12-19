@@ -110,6 +110,7 @@ pub struct Page {
     /// Route name of the page (`dash`, `tags.show`, `login`, ...).
     pub route: &'static str,
     pub open_to_visitor: bool,
+    allow_custom_js: bool,
     /// Sidenav pin list (`$all_apps`); None leaves the list out.
     pub pinlist: Option<Vec<PinEntry>>,
     /// `data-tag` on pin list links.
@@ -146,6 +147,7 @@ impl Page {
             show_switchuser: users::count(&state.db).await? > 1,
             route,
             open_to_visitor: auth::is_open_to_visitor(user, session),
+            allow_custom_js: state.config.allow_admin_js && auth::can_manage_shared(user, session),
             pinlist: None,
             pin_tag: 0,
             vite_css: crate::assets::vite("resources/assets/sass/app.scss"),
@@ -162,15 +164,19 @@ impl Page {
     pub fn custom_css(&self) -> &str {
         match self.route {
             "login" => "",
-            _ => self.settings.get("custom_css").unwrap_or(""),
+            _ => self
+                .settings
+                .get("custom_css")
+                .filter(|css| !css.to_ascii_lowercase().contains("</style"))
+                .unwrap_or(""),
         }
     }
 
     pub fn custom_js(&self) -> &str {
-        match self.route {
-            "login" => "",
-            _ => self.settings.get("custom_js").unwrap_or(""),
+        if self.route == "login" || !self.allow_custom_js {
+            return "";
         }
+        self.settings.get("custom_js").unwrap_or("")
     }
 
     /// The trianglify seed as a JavaScript string literal (`<` escaped, so it cannot end the script).

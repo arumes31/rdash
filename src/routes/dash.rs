@@ -77,7 +77,7 @@ async fn dash(
             &pinned,
             &tiles,
             &tags,
-            page.open_to_visitor,
+            crate::auth::is_signed_in_as(&user, &session),
         ))
     };
     let sortable = SortableTemplate {

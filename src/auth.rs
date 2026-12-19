@@ -135,6 +135,9 @@ struct SessionData {
     /// Laravel `Auth::user()`: who is logged in with a password.
     #[serde(default)]
     auth_user: Option<i64>,
+    /// Password proof for sensitive capabilities. Old sessions and autologin URLs do not have it.
+    #[serde(default)]
+    password_verified: bool,
     /// Tail of the user's password hash at login: a password change ends every session.
     #[serde(default)]
     auth_tag: String,
@@ -173,10 +176,11 @@ impl Session {
     pub fn auth_user_id(&self) -> Option<i64> {
         self.with(|s| s.auth_user)
     }
-    pub fn login(&self, user: &User) {
+    pub fn login(&self, user: &User, password_verified: bool) {
         let tag = password_tag(user);
         self.with(|s| {
             s.auth_user = Some(user.id);
+            s.password_verified = password_verified;
             s.auth_tag = tag;
             s.issued = now_ms();
         })
@@ -190,7 +194,10 @@ impl Session {
     }
     /// `Auth::logout()`: keeps the selected user.
     pub fn logout(&self) {
-        self.with(|s| s.auth_user = None)
+        self.with(|s| {
+            s.auth_user = None;
+            s.password_verified = false;
+        })
     }
     /// `session()->invalidate()` + `regenerateToken()`.
     pub fn invalidate(&self) {
@@ -415,9 +422,21 @@ fn password_tag(user: &User) -> String {
 
 /// `User::isOpenToVisitor()`: no password, or the visitor is logged in as this user.
 pub fn is_open_to_visitor(user: &User, session: &Session) -> bool {
-    !user.has_password()
-        || (session.auth_user_id() == Some(user.id)
-            && ct_eq(session.auth_tag().as_bytes(), password_tag(user).as_bytes()))
+    !user.has_password() || owns_session(user, session)
+}
+
+/// Read-only passwordless compatibility is not proof of an authenticated identity.
+pub(crate) fn is_signed_in_as(user: &User, session: &Session) -> bool {
+    user.has_password() && session.with(|s| s.password_verified) && owns_session(user, session)
+}
+
+fn owns_session(user: &User, session: &Session) -> bool {
+    session.auth_user_id() == Some(user.id)
+        && ct_eq(session.auth_tag().as_bytes(), password_tag(user).as_bytes())
+}
+
+pub(crate) fn can_manage_shared(user: &User, session: &Session) -> bool {
+    user.id == 1 && is_signed_in_as(user, session)
 }
 
 /// Laravel's unauthenticated response: 401 JSON for AJAX, else redirect to the
@@ -462,6 +481,26 @@ impl FromRequestParts<AppState> for RequireUser {
     }
 }
 
+/// An authenticated, non-passwordless session is required for server-side requests.
+pub struct RequireSignedIn(pub User);
+
+impl FromRequestParts<AppState> for RequireSignedIn {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let CurrentUser(user) = CurrentUser::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if is_signed_in_as(&user, &session) {
+            Ok(RequireSignedIn(user))
+        } else {
+            Err(unauthenticated(parts, &session))
+        }
+    }
+}
+
 /// CheckAllowed for `dash` and `tags.show`: a user with `public_front` is visible to anyone.
 pub struct AllowPublic(pub User);
 
@@ -491,7 +530,7 @@ impl FromRequestParts<AppState> for RequireAdmin {
         if user.id != 1 {
             return Err(view::redirect("/"));
         }
-        let RequireUser(user) = RequireUser::from_request_parts(parts, state).await?;
+        let RequireSignedIn(user) = RequireSignedIn::from_request_parts(parts, state).await?;
         Ok(RequireAdmin(user))
     }
 }
@@ -516,6 +555,10 @@ async fn guest(state: &AppState, session: &Session) -> anyhow::Result<Option<Res
     let Some(id) = session.auth_user_id() else {
         return Ok(None);
     };
+    // A legacy or autologin session may open the form to supply password proof.
+    if !session.with(|s| s.password_verified) {
+        return Ok(None);
+    }
     match users::find(&state.db, id).await? {
         Some(u) if ct_eq(session.auth_tag().as_bytes(), password_tag(&u).as_bytes()) => {
             Ok(Some(view::redirect(&session.take_intended())))
@@ -674,7 +717,7 @@ async fn login(
     match found {
         Some(u) => {
             state.limiter.clear(&key);
-            session.login(&u);
+            session.login(&u, true);
             session.regenerate_token();
             Ok(view::redirect(&session.take_intended()).into_response())
         }
@@ -728,9 +771,11 @@ async fn autologin(
     session: Session,
     Path(uuid): Path<String>,
 ) -> Result<Response, AppError> {
-    session.logout();
-    if let Some(user) = users::find_by_autologin(&state.db, &uuid).await? {
-        session.login(&user);
+    // A long-lived URL must not be sufficient for the administrator role.
+    if let Some(user) = users::find_by_autologin(&state.db, &uuid).await?
+        && user.id != 1
+    {
+        session.login(&user, false);
         session.set_current_user(Some(user.id));
     }
     Ok(view::redirect("/"))

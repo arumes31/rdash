@@ -186,17 +186,18 @@ async fn input<'a>(
         Some((data, ext)) => Some(uploads::store_image(&state.config, "avatars", data, ext).await?),
         None => None,
     };
-    let autologin = if truthy(form.get("autologin_allow")) {
-        // A new password also gets a new autologin link: the old link must not outlive it.
-        Some(
-            existing
-                .filter(|_| form.get("password").is_none())
-                .and_then(|u| u.autologin.clone())
-                .unwrap_or_else(uuid_v4),
-        )
-    } else {
-        None
-    };
+    let autologin =
+        if existing.is_none_or(|user| user.id != 1) && truthy(form.get("autologin_allow")) {
+            // A new password also gets a new autologin link: the old link must not outlive it.
+            Some(
+                existing
+                    .filter(|_| form.get("password").is_none())
+                    .and_then(|u| u.autologin.clone())
+                    .unwrap_or_else(uuid_v4),
+            )
+        } else {
+            None
+        };
     Ok(Ok(UserInput {
         username: form.get("username").unwrap_or_default(),
         email: form.get("email").unwrap_or_default(),

@@ -22,12 +22,19 @@ struct App {
     router: Router,
     db: SqlitePool,
     state: rdash::state::AppState,
+    cookie: Option<String>,
 }
 
 impl App {
     async fn new() -> App {
+        Self::with_origins(&[]).await
+    }
+
+    async fn with_origins(origins: &[&str]) -> App {
         let dir = TempDir::new().unwrap();
-        let state = rdash::build_state(dir.path()).await.unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.integration_origins = origins.iter().map(|u| u.parse().unwrap()).collect();
+        let state = rdash::build_state_with(config).await.unwrap();
         let router = rdash::router(state.clone());
         let db = SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -40,10 +47,64 @@ impl App {
             router,
             db,
             state,
+            cookie: None,
         }
     }
 
-    async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
+    async fn sign_in(&mut self) {
+        sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+            .bind(rdash::db::users::hash_password("synthetic-integration").unwrap())
+            .execute(&self.db)
+            .await
+            .unwrap();
+        let login = self
+            .router
+            .clone()
+            .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let bytes = login.into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
+        let csrf = &body[start..start + 40];
+        let login = self
+            .router
+            .clone()
+            .oneshot(
+                Request::post("/login")
+                    .header(header::COOKIE, cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!(
+                        "_token={csrf}&password=synthetic-integration"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.headers()[header::LOCATION], "/");
+        self.cookie = Some(
+            login.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string(),
+        );
+    }
+
+    async fn send(&self, mut req: Request<Body>) -> (StatusCode, String) {
+        if let Some(cookie) = &self.cookie {
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -188,9 +249,38 @@ async fn dead_url() -> String {
 }
 
 #[tokio::test]
-async fn get_stats_renders_each_app() {
-    let app = App::new().await;
+async fn server_requests_require_sign_in_and_an_approved_origin() {
     let up = mock().await;
+    let form = format!(
+        "data[url]={}&data[apikey]=synthetic-key&data[type]={TAUTULLI}",
+        enc(&up)
+    );
+    let mut app = App::with_origins(&[]).await;
+    assert_eq!(
+        app.post_form("/test_config", &form).await.0,
+        StatusCode::FOUND
+    );
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "1", "apikey": "synthetic-key"}),
+    )
+    .await;
+    assert_eq!(app.get("/get_stats/1").await.0, StatusCode::FOUND);
+    app.sign_in().await;
+    assert_eq!(
+        app.post_form("/test_config", &form).await.1,
+        "General error connecting with API"
+    );
+    assert_eq!(app.stats(1).await["html"], "");
+}
+
+#[tokio::test]
+async fn get_stats_renders_each_app() {
+    let up = mock().await;
+    let mut app = App::with_origins(&[&up]).await;
+    app.sign_in().await;
     app.item(
         1,
         TAUTULLI,
@@ -252,9 +342,10 @@ async fn get_stats_renders_each_app() {
 
 #[tokio::test]
 async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
-    let app = App::new().await;
     let up = mock().await;
     let dead = dead_url().await;
+    let mut app = App::with_origins(&[&up, &dead]).await;
+    app.sign_in().await;
     app.item(
         1,
         TAUTULLI,
@@ -289,9 +380,10 @@ async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
 
 #[tokio::test]
 async fn test_config_messages() {
-    let app = App::new().await;
     let up = mock().await;
     let dead = dead_url().await;
+    let mut app = App::with_origins(&[&up, &dead]).await;
+    app.sign_in().await;
     let post = |form: String| {
         let app = &app;
         async move { app.post_form("/test_config", &form).await }
