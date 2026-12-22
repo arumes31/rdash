@@ -53,7 +53,7 @@
       var el = details && details.querySelector('.rd-up'), link = tile.querySelector('.link');
       if (!s || !details) { if (el) { el.remove(); if (link) link.removeAttribute('title'); } return; }
       if (!el) { el = document.createElement('div'); el.innerHTML = '<i></i><span></span>'; details.appendChild(el); }
-      var pct = (Math.floor(s.uptime * 1000) / 10) + '%';
+      var pct = (Math.floor(s.uptime * 1000 + 1e-9) / 10) + '%';
       el.className = 'rd-up ' + s.status;
       el.lastChild.textContent = pct;
       // The tile link covers the whole tile, so the tooltip goes on it.

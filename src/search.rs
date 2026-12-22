@@ -25,19 +25,25 @@ pub struct Provider {
     pub autocomplete: Option<String>,
 }
 
+type Cached = (PathBuf, Option<(SystemTime, u64)>, Arc<Providers>);
+
+/// Per-`AppState` cache of parsed `searchproviders.yaml`.
+#[derive(Default)]
+pub struct ProviderCache(Mutex<Option<Cached>>);
+
 /// Standard providers in file order, keyed by their YAML key. Reads
 /// `<config>/www/searchproviders.yaml` when present, else Heimdall's default.
 /// shortcut: enhanced apps acting as search providers are not listed yet (wave 2).
-/// Parsed once per file version: cached by path and modification time, so edits apply.
+/// Parsed once per file version: cached by path, modification time and size, so edits apply.
 pub fn providers(state: &AppState) -> Arc<Providers> {
-    type Cached = (PathBuf, Option<SystemTime>, Arc<Providers>);
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
     let path = state.config.searchproviders_path();
-    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let mut cache = CACHE.lock().unwrap();
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    let mut cache = state.search_providers.0.lock().unwrap();
     if let Some((p, t, list)) = cache.as_ref()
         && *p == path
-        && *t == mtime
+        && *t == stamp
     {
         return list.clone();
     }
@@ -46,7 +52,7 @@ pub fn providers(state: &AppState) -> Arc<Providers> {
         tracing::warn!("searchproviders.yaml: {e}; using the default list");
         parse(DEFAULT_PROVIDERS).unwrap_or_default()
     }));
-    *cache = Some((path, mtime, list.clone()));
+    *cache = Some((path, stamp, list.clone()));
     list
 }
 

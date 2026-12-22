@@ -10,6 +10,7 @@ pub="$root/assets/public"
 rm -rf "$pub" "$root/assets/lang"
 mkdir -p "$pub" "$root/assets/lang"
 cp -R "$src/public/build" "$src/public/css" "$src/public/js" "$src/public/img" "$src/public/webfonts" "$pub/"
+find "$pub" -name '._*' -delete
 cp "$src"/public/*.png "$src/public/favicon.ico" "$src/public/manifest.json" \
    "$src/public/browserconfig.xml" "$src/public/robots.txt" "$pub/"
 cp "$src/storage/app/searchproviders.yaml" "$root/assets/searchproviders.yaml"

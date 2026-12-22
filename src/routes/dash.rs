@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::StatusCode;
@@ -12,7 +12,7 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 use serde::Serialize;
 
-use crate::auth::{AllowPublic, CurrentUser, Session};
+use crate::auth::{AllowPublic, Session};
 use crate::db::{items, users};
 use crate::state::AppState;
 use crate::view::{
@@ -37,11 +37,21 @@ async fn dash(
     let treat_tags_as = page.settings.get("treat_tags_as").unwrap_or("").to_string();
     // The launcher draws its own apps and has no tag filter: only the pin list is shared.
     let launcher_on = state.config.launcher;
-    let (mut apps, mut categories, mut taglist, mut pinlist) = (vec![], vec![], vec![], None);
+    let mut apps = vec![];
+    let mut categories = vec![];
+    let mut taglist = vec![];
+    let mut pinned = vec![];
     if launcher_on {
         // The launcher shows every pinned app, whatever its tags: the pin list offers every app.
-        pinlist = Some(items::apps(db, user.id, false).await?);
+        if page.open_to_visitor {
+            let all = items::apps(db, user.id, false).await?;
+            pinned = all.iter().filter(|a| a.pinned).cloned().collect();
+            page = page.with_pinlist(&all);
+        } else {
+            pinned = items::apps(db, user.id, true).await?;
+        }
     } else {
+        let mut pinlist = None;
         match treat_tags_as.as_str() {
             "categories" => categories = items::categories(db, user.id).await?,
             "tags" => {
@@ -54,18 +64,18 @@ async fn dash(
                 pinlist = Some(items::pinlist_folders(db, user.id).await?);
             }
         }
-    }
-    // The pin list names unpinned apps too: only for visitors who may edit.
-    if let Some(all) = &pinlist
-        && page.open_to_visitor
-    {
-        page = page.with_pinlist(all);
+        // The pin list names unpinned apps too: only for visitors who may edit.
+        if let Some(all) = &pinlist
+            && page.open_to_visitor
+        {
+            page = page.with_pinlist(all);
+        }
     }
 
-    let tiles = TileBuilder::load(&state, &page).await?;
-    let pinned = match launcher_on {
-        true => items::apps(db, user.id, true).await?,
-        false => vec![],
+    let tiles = if !apps.is_empty() || !categories.is_empty() || !pinned.is_empty() {
+        Some(TileBuilder::load(&state, &page).await?)
+    } else {
+        None
     };
     // No pinned apps: the usual empty page with its "add an item" links, not an empty launcher.
     let island = if pinned.is_empty() {
@@ -75,13 +85,16 @@ async fn dash(
         // `/get_stats` needs a login; visitors of a public dashboard would only poll for 401s.
         Some(crate::launcher::json(
             &pinned,
-            &tiles,
+            tiles.as_ref().expect("tiles loaded for pinned apps"),
             &tags,
             page.open_to_visitor,
         ))
     };
     let sortable = SortableTemplate {
-        apps: apps.iter().map(|a| tiles.tile(a)).collect(),
+        apps: tiles
+            .as_ref()
+            .map(|t| apps.iter().map(|a| t.tile(a)).collect())
+            .unwrap_or_default(),
         categories: categories
             .iter()
             .map(|(cat, children)| Category {
@@ -92,7 +105,10 @@ async fn dash(
                     c if crate::db::truthy(c) => format!("color: {};", c.unwrap_or("")),
                     _ => String::new(),
                 },
-                apps: children.iter().map(|a| tiles.tile(a)).collect(),
+                apps: tiles
+                    .as_ref()
+                    .map(|t| children.iter().map(|a| t.tile(a)).collect())
+                    .unwrap_or_default(),
             })
             .collect(),
         add: AddItem {
@@ -111,16 +127,7 @@ async fn dash(
             tag_url: t.tag_url(),
         })
         .collect();
-    let link1 = format!("<a href=\"/items/create\">{}</a>", page.t("app.dash.link1"));
-    let link2 = format!(
-        "<a id=\"pin-item\" href=\"\">{}</a>",
-        page.t("app.dash.link2")
-    );
-    let no_apps = state.i18n.t_with(
-        &page.lang,
-        "app.dash.no_apps",
-        &[("link1", &link1), ("link2", &link2)],
-    );
+    let no_apps = view::no_apps(&state, &page);
     let search_form = crate::search::form(
         &state,
         &page.settings,
@@ -152,21 +159,31 @@ struct Health {
 
 async fn health(
     State(state): State<AppState>,
-    CurrentUser(user): CurrentUser,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, AppError> {
     // The container's own HEALTHCHECK comes from loopback; outsiders must not starve it.
-    let local = connect.is_some_and(|c| c.0.0.ip().is_loopback());
+    let local = connect.is_some_and(|c| {
+        let ip = c.0.0.ip();
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v4 => v4,
+        };
+        ip.is_loopback()
+    });
     if !local && !state.limiter.hit("health", 30, Duration::from_secs(60)) {
         return Ok((StatusCode::TOO_MANY_REQUESTS, "Too many attempts.").into_response());
     }
     // Counts only for the container's own check: outsiders learn nothing about the instance.
     if !local {
+        sqlx::query_scalar::<_, i64>("SELECT 1")
+            .fetch_one(&state.db)
+            .await?;
         return Ok(Json(serde_json::json!({"status": "ok"})).into_response());
     }
+    let user_id = users::default_user(&state.db).await?.map_or(1, |u| u.id);
     Ok(Json(Health {
         status: "ok",
-        items: items::count_apps(&state.db, user.id).await?,
+        items: items::count_apps(&state.db, user_id).await?,
         users: users::count(&state.db).await?,
     })
     .into_response())

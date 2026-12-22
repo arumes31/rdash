@@ -49,11 +49,19 @@ struct FormTemplate {
 
 fn base_url(headers: &HeaderMap) -> String {
     let h = |k| headers.get(k).and_then(|v| v.to_str().ok());
-    let proto = h("x-forwarded-proto").unwrap_or("http");
-    format!(
-        "{proto}://{}",
-        h(header::HOST.as_str()).unwrap_or("localhost")
-    )
+    let proto = if h("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https")) {
+        "https"
+    } else {
+        "http"
+    };
+    let host = h(header::HOST.as_str())
+        .filter(|v| {
+            !v.is_empty()
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        })
+        .unwrap_or("localhost");
+    format!("{proto}://{host}")
 }
 
 async fn index(
@@ -201,7 +209,10 @@ async fn input<'a>(
         username: form.get("username").unwrap_or_default(),
         email: form.get("email").unwrap_or_default(),
         password: match form.get("password") {
-            Some(p) => Some(users::hash_password(p)?),
+            Some(p) => {
+                let p = p.to_string();
+                Some(tokio::task::spawn_blocking(move || users::hash_password(&p)).await??)
+            }
             None => None,
         },
         avatar,
@@ -227,7 +238,12 @@ async fn store(
         Ok(u) => u,
         Err(back) => return Ok(back),
     };
-    users::insert(&state.db, &u).await?;
+    if let Err(e) = users::insert(&state.db, &u).await {
+        if let Some(path) = u.avatar.as_deref() {
+            uploads::remove_stored(&state.config, path).await;
+        }
+        return Err(e.into());
+    }
     let lang = view::language(&state, &session).await?;
     // Heimdall flashes "user_updated" on create too.
     Ok(updated(&state, &session, &lang))
@@ -250,7 +266,12 @@ async fn update(
         Ok(u) => u,
         Err(back) => return Ok(back),
     };
-    users::update(&state.db, id, &u).await?;
+    if let Err(e) = users::update(&state.db, id, &u).await {
+        if let Some(path) = u.avatar.as_deref() {
+            uploads::remove_stored(&state.config, path).await;
+        }
+        return Err(e.into());
+    }
     // No new avatar keeps the stored one (COALESCE): only a replaced one is removed.
     if u.avatar.is_some() {
         uploads::remove_replaced(&state, user.avatar.as_deref(), u.avatar.as_deref()).await;
@@ -293,5 +314,16 @@ mod tests {
         assert!(!valid_email("a@"));
         assert!(!valid_email("ab.test"));
         assert!(!valid_email("a b@c"));
+    }
+
+    #[test]
+    fn base_url_sanitizes_headers() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-proto", "javascript".parse().unwrap());
+        h.insert(header::HOST, "evil.test\" onclick=\"x".parse().unwrap());
+        assert_eq!(base_url(&h), "http://localhost");
+        h.insert("x-forwarded-proto", "HTTPS".parse().unwrap());
+        h.insert(header::HOST, "dash.example.test:8443".parse().unwrap());
+        assert_eq!(base_url(&h), "https://dash.example.test:8443");
     }
 }

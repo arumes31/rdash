@@ -645,6 +645,15 @@ async fn userselect_and_autologin() {
         "/"
     );
     assert_eq!(app.get("/").await.location(), "/login");
+    // Switching users rotates the CSRF token; the previous token is dead.
+    assert_eq!(
+        app.post_form(&switch(9), &format!("_token={token}"))
+            .await
+            .status
+            .as_u16(),
+        419
+    );
+    let token = app.csrf().await;
     assert_eq!(
         app.post_form(&switch(9), &format!("_token={token}"))
             .await
@@ -806,4 +815,107 @@ async fn uptime_json_shows_pinned_apps_and_never_a_neighbours_monitor() {
     // Beta is not pinned; Gamma shares the host and has no monitor of its own name.
     assert_eq!(ids, ["1"], "{}", res.body);
     assert_eq!(map["1"]["status"], "up");
+}
+
+#[tokio::test]
+async fn fresh_visitor_can_switch_user_and_check_app_list_is_guarded() {
+    let mut app = App::new().await;
+    sqlx::query("INSERT INTO users (id, username, email) VALUES (2, 'bob', 'b@x.test')")
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    // First visit is /userselect (no prior cookie): cookie must be issued with the CSRF token.
+    let res = app.get("/userselect").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(app.cookie.is_some());
+    let start = res.body.find("name=\"_token\" value=\"").expect("token") + 21;
+    let token = res.body[start..start + 40].to_string();
+    let res = app
+        .post_form("/userselect/2", &format!("_token={token}"))
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert_eq!(res.location(), "/");
+
+    // Cross-site GET to /check_app_list is refused.
+    let req = Request::get("/check_app_list")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.send(req).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn same_ms_logout_and_relogin_keeps_new_session() {
+    let mut app = App::new().await;
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    let token = app.csrf().await;
+    let res = app
+        .send(
+            Request::post("/login")
+                .header(
+                    header::CONTENT_TYPE,
+                    "APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8",
+                )
+                .body(Body::from(format!("_token={token}&password=correct+horse")))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.location(), "/");
+    let old_cookie = app.cookie.clone();
+    let body = app.get("/items/create").await.body;
+    let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+    let fresh = body[start..start + 40].to_string();
+    // Logout and immediately log back in within the same turn.
+    assert_eq!(
+        app.post_form("/logout", &format!("_token={fresh}"))
+            .await
+            .location(),
+        "/"
+    );
+    let post_logout = app.csrf().await;
+    assert_eq!(
+        app.post_form(
+            "/login",
+            &format!("_token={post_logout}&password=correct+horse")
+        )
+        .await
+        .location(),
+        "/"
+    );
+    assert_eq!(app.get("/").await.status, StatusCode::OK);
+    let new_cookie = app.cookie.clone();
+    // Old cookie remains revoked.
+    app.cookie = old_cookie;
+    assert_eq!(app.get("/").await.location(), "/login");
+    app.cookie = new_cookie;
+    assert_eq!(app.get("/").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn health_ipv4_mapped_loopback_and_no_cookie_on_limit() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+    let mut app = App::new().await;
+    let mut req = Request::get("/health").body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(
+        "[::ffff:127.0.0.1]:12345".parse::<SocketAddr>().unwrap(),
+    ));
+    let res = app.send(req).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains("\"items\""), "{}", res.body);
+
+    let mut ext = App::new().await;
+    for _ in 0..30 {
+        let res = ext.get("/health").await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.headers.get(header::SET_COOKIE).is_none());
+    }
+    ext.cookie = None;
+    let res = ext.get("/health").await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(res.headers.get(header::SET_COOKIE).is_none());
 }
