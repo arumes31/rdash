@@ -394,7 +394,9 @@ pub async fn keep_icon_if_missing(
 /// Removes an upload that a save just replaced, unless something still references it. Call it
 /// after the new value is stored; a failure is only logged, the save itself has worked.
 pub async fn remove_replaced(state: &crate::state::AppState, old: Option<&str>, new: Option<&str>) {
-    let Some(old) = old.filter(|o| !o.is_empty() && Some(*o) != new) else {
+    let Some(old) = old.filter(|o| {
+        !o.is_empty() && Some(*o) != new && !crate::enhanced::applist::is_builtin_icon(o)
+    }) else {
         return;
     };
     match crate::db::upload_in_use(&state.db, old).await {

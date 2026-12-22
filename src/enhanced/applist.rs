@@ -293,6 +293,11 @@ fn builtins() -> Vec<ListApp> {
     }]
 }
 
+/// True when `icon` names a built-in icon owned by rdash rather than a user upload.
+pub fn is_builtin_icon(icon: &str) -> bool {
+    matches!(icon.trim_start_matches("icons/"), "rdockr.svg")
+}
+
 /// Copies a built-in app icon to `<www>/icons/<icon>` when it is not yet on disk.
 pub async fn ensure_builtin_icon(www: &Path, icon: &str) {
     let (file, bytes) = match icon.trim_start_matches("icons/") {

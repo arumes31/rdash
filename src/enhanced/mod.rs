@@ -26,7 +26,7 @@ use crate::view::php_string;
 /// Every upstream request gives up after this long.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest upstream reply read; a bigger one counts as a failed request.
-const MAX_REPLY: usize = 4 * 1024 * 1024;
+pub(super) const MAX_REPLY: usize = 4 * 1024 * 1024;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -127,6 +127,7 @@ fn insecure_client() -> reqwest::Client {
 pub struct Upstream {
     cfg: Map<String, Value>,
     client: reqwest::Client,
+    insecure: bool,
 }
 
 /// A finished upstream request (Guzzle with `http_errors => false`).
@@ -151,7 +152,15 @@ impl Upstream {
         } else {
             client.clone()
         };
-        Upstream { cfg, client }
+        Upstream {
+            cfg,
+            client,
+            insecure,
+        }
+    }
+
+    pub(super) fn is_insecure(&self) -> bool {
+        self.insecure
     }
 
     /// A config value as PHP prints it; empty when missing.

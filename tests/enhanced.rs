@@ -886,6 +886,13 @@ async fn rdockr_livestats_and_jwt_cache() {
                                 "UnhealthyContainerCount": 1
                             }]}
                         ]),
+                        2 => json!([
+                            {"Type": 1, "Snapshots": [{
+                                "RunningContainerCount": 0,
+                                "StoppedContainerCount": 0,
+                                "UnhealthyContainerCount": 0
+                            }]}
+                        ]),
                         _ => json!([{"Type": 5}, {"Type": 1, "Snapshots": []}]),
                     };
                     (StatusCode::OK, axum::Json(body))
@@ -931,8 +938,29 @@ async fn rdockr_livestats_and_jwt_cache() {
     assert!(html.contains("<strong>1</strong>"));
     assert_eq!(logins.load(Ordering::SeqCst), 2);
 
-    // All endpoints missing Snapshots -> graceful inactive response.
+    // Valid zero-count Docker snapshot stays active.
     mode.store(2, Ordering::SeqCst);
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "active");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.contains("<span class=\"title\">Running</span>"));
+    assert!(html.contains("<strong>0</strong>"));
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+
+    // Changing ignore_tls policy does not reuse a cached JWT from the other policy.
+    app.item(
+        2,
+        RDOCKR,
+        &up,
+        json!({"enabled": "1", "dataonly": "1", "username": "admin", "password": "pw", "ignore_tls": "1"}),
+    )
+    .await;
+    let s = app.stats(2).await;
+    assert_eq!(s["status"], "active");
+    assert_eq!(logins.load(Ordering::SeqCst), 3);
+
+    // All endpoints missing Snapshots -> graceful inactive response.
+    mode.store(3, Ordering::SeqCst);
     assert_eq!(
         app.stats(1).await,
         json!({"status": "inactive", "html": ""})
@@ -1027,6 +1055,44 @@ async fn rdockr_test_config_messages() {
     assert_eq!(
         app.post_form("/test_config", &moved).await.1,
         "Invalid credentials"
+    );
+
+    // 307 redirect on api/auth is never followed, so credentials are not replayed elsewhere.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let leaked = Arc::new(AtomicBool::new(false));
+    let leaked_trap = leaked.clone();
+    let trap_router = Router::new().route(
+        "/trap",
+        post(move || {
+            leaked_trap.store(true, Ordering::SeqCst);
+            async { (StatusCode::OK, axum::Json(json!({"jwt": "stolen"}))) }
+        }),
+    );
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}/trap", trap_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(trap_listener, trap_router).await.unwrap() });
+    let redir_router = Router::new().route(
+        "/api/auth",
+        post(move || {
+            let loc = trap_url.clone();
+            async move { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]) }
+        }),
+    );
+    let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_up = format!("http://{}", redir_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(redir_listener, redir_router).await.unwrap() });
+    let redir = format!(
+        "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
+        enc(&redir_up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &redir).await.1,
+        "Invalid credentials"
+    );
+    assert!(
+        !leaked.load(Ordering::SeqCst),
+        "credentials were redirected"
     );
 }
 
@@ -1141,4 +1207,12 @@ async fn rdockr_catalog_form_icon_sync_and_save() {
             "icons/rdockr.svg".into()
         )
     );
+
+    // Built-in icon survives remove_replaced even when no item references it anymore.
+    sqlx::query("DELETE FROM items WHERE title = 'rdockr'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    rdash::uploads::remove_replaced(&app.state, Some("icons/rdockr.svg"), None).await;
+    assert!(icon_path.exists());
 }

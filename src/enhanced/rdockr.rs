@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{BoxFut, EnhancedApp, Field, Reply, Stats, Upstream, as_number, esc};
 
@@ -18,7 +18,7 @@ pub const APPID: &str = "c7dd72a3ec37da753afb67bff74d8f0cb3243f80";
 const TOKEN_TTL: Duration = Duration::from_secs(600);
 const MAX_CACHE: usize = 64;
 
-type CacheKey = (String, String, u64, u64);
+type CacheKey = (String, String, bool, u64, u64);
 
 static HASHERS: OnceLock<(RandomState, RandomState)> = OnceLock::new();
 static TOKENS: OnceLock<Mutex<HashMap<CacheKey, (String, Instant)>>> = OnceLock::new();
@@ -27,14 +27,16 @@ fn tokens() -> &'static Mutex<HashMap<CacheKey, (String, Instant)>> {
     TOKENS.get_or_init(Default::default)
 }
 
-fn password_digest(password: &str) -> (u64, u64) {
-    let (s1, s2) = HASHERS.get_or_init(|| (RandomState::new(), RandomState::new()));
-    (s1.hash_one(password), s2.hash_one(password))
-}
-
 fn cache_key(up: &Upstream) -> CacheKey {
-    let (h1, h2) = password_digest(&up.get("password"));
-    (up.url("api/auth"), up.get("username"), h1, h2)
+    let (s1, s2) = HASHERS.get_or_init(|| (RandomState::new(), RandomState::new()));
+    let raw = up.value("password");
+    (
+        up.url("api/auth"),
+        up.get("username"),
+        up.is_insecure(),
+        s1.hash_one(raw),
+        s2.hash_one(raw),
+    )
 }
 
 fn cached_token(key: &CacheKey) -> Option<String> {
@@ -49,15 +51,24 @@ fn cached_token(key: &CacheKey) -> Option<String> {
     }
 }
 
-fn store_token(key: CacheKey, jwt: String) {
-    let mut map = tokens().lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() >= MAX_CACHE {
+fn insert_bounded(map: &mut HashMap<CacheKey, (String, Instant)>, key: CacheKey, jwt: String) {
+    if map.len() >= MAX_CACHE && !map.contains_key(&key) {
         map.retain(|_, (_, issued_at)| issued_at.elapsed() < TOKEN_TTL);
-        if map.len() >= MAX_CACHE {
-            map.clear();
+        if map.len() >= MAX_CACHE
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, issued_at))| *issued_at)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
         }
     }
     map.insert(key, (jwt, Instant::now()));
+}
+
+fn store_token(key: CacheKey, jwt: String) {
+    let mut map = tokens().lock().unwrap_or_else(|e| e.into_inner());
+    insert_bounded(&mut map, key, jwt);
 }
 
 fn evict_token(key: &CacheKey) {
@@ -67,22 +78,53 @@ fn evict_token(key: &CacheKey) {
         .remove(key);
 }
 
+/// Login client with redirects disabled so 307/308 cannot replay credentials to another origin.
+fn login_client(insecure: bool) -> reqwest::Client {
+    static VERIFIED: OnceLock<reqwest::Client> = OnceLock::new();
+    static INSECURE: OnceLock<reqwest::Client> = OnceLock::new();
+    let slot = if insecure { &INSECURE } else { &VERIFIED };
+    slot.get_or_init(|| {
+        let mut b = reqwest::Client::builder()
+            .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none());
+        if insecure {
+            b = b.tls_danger_accept_invalid_certs(true);
+        }
+        b.build().expect("TLS client")
+    })
+    .clone()
+}
+
 pub struct Rdockr;
 
 impl Rdockr {
     async fn login(up: &Upstream) -> Result<String, &'static str> {
-        let req = up
-            .request(Method::POST, &up.url("api/auth"))
-            .json(&json!({"username": up.get("username"), "password": up.get("password")}));
-        let reply = up.send(req).await.ok_or("Could not connect to rdockr")?;
-        if reply.status == 429 {
+        let client = login_client(up.is_insecure());
+        let req = client
+            .post(up.url("api/auth"))
+            .timeout(super::TIMEOUT)
+            .json(&json!({"username": up.get("username"), "password": up.get("password")}))
+            .build()
+            .map_err(|_| "Could not connect to rdockr")?;
+        if !matches!(req.url().scheme(), "http" | "https") {
+            return Err("Could not connect to rdockr");
+        }
+        let res = client
+            .execute(req)
+            .await
+            .map_err(|_| "Could not connect to rdockr")?;
+        let status = res.status().as_u16();
+        let body = crate::uploads::read_capped(res, super::MAX_REPLY)
+            .await
+            .ok_or("Could not connect to rdockr")?;
+        if status == 429 {
             return Err("Too many failed login attempts");
         }
-        if !(200..300).contains(&reply.status) {
+        if !(200..300).contains(&status) {
             return Err("Invalid credentials");
         }
-        reply
-            .json()
+        serde_json::from_slice::<Value>(&body)
+            .ok()
             .and_then(|j| j.get("jwt")?.as_str().map(str::to_string))
             .filter(|t| !t.is_empty())
             .ok_or("Invalid credentials")
@@ -191,13 +233,36 @@ impl EnhancedApp for Rdockr {
                 rows.push(("Unhealthy".into(), esc(&unhealthy.to_string())));
             }
             Ok(Stats {
-                status: if running != 0.0 || stopped != 0.0 {
-                    "active"
-                } else {
-                    "inactive"
-                },
+                status: "active",
                 rows,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_bounded_evicts_only_oldest_entry() {
+        let mut map = HashMap::new();
+        let now = Instant::now();
+        for i in 0..MAX_CACHE {
+            let key = (format!("http://{i}.test"), "u".into(), false, i as u64, 0);
+            map.insert(key, (format!("t{i}"), now + Duration::from_secs(i as u64)));
+        }
+        let newest = ("http://new.test".into(), "u".into(), false, 999, 0);
+        insert_bounded(&mut map, newest.clone(), "tnew".into());
+        assert_eq!(map.len(), MAX_CACHE);
+        assert!(
+            !map.contains_key(&("http://0.test".into(), "u".into(), false, 0, 0)),
+            "oldest entry should be evicted"
+        );
+        assert!(
+            map.contains_key(&("http://1.test".into(), "u".into(), false, 1, 0)),
+            "other entries should remain cached"
+        );
+        assert!(map.contains_key(&newest));
     }
 }
