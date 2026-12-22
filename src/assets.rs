@@ -107,20 +107,23 @@ async fn storage(State(state): State<AppState>, UrlPath(path): UrlPath<String>) 
     let safe = !path.contains('\\')
         && !path.contains('\0')
         && rel.components().all(|c| matches!(c, Component::Normal(_)));
-    let dir_ok =
-        matches!(comps.next(), Some(Component::Normal(d)) if STORAGE_DIRS.iter().any(|s| d == *s));
+    let Some(Component::Normal(dir)) = comps.next() else {
+        return not_found();
+    };
+    let dir_ok = STORAGE_DIRS.iter().any(|s| dir == *s);
     if !safe || !dir_ok {
         return not_found();
     }
     let www = state.config.www_dir();
-    let (Ok(root), Ok(full)) = (
-        tokio::fs::canonicalize(&www).await,
+    let (Ok(dir_root), Ok(full)) = (
+        tokio::fs::canonicalize(www.join(dir)).await,
         tokio::fs::canonicalize(www.join(rel)).await,
     ) else {
         return not_found();
     };
-    // Also refuses symlinks that lead out of the config volume.
-    if !full.starts_with(&root) || !full.is_file() {
+    // Also refuses symlinks that lead out of the upload folder.
+    if !full.starts_with(&dir_root) || !tokio::fs::metadata(&full).await.is_ok_and(|m| m.is_file())
+    {
         return not_found();
     }
     match tokio::fs::read(&full).await {

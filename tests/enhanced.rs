@@ -90,6 +90,8 @@ fn enc(s: &str) -> String {
     serde_urlencoded::to_string([("v", s)]).unwrap()[2..].to_string()
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
 /// A fake Tautulli / NPM / Portainer / Speedtest Tracker / app list on 127.0.0.1.
 async fn mock() -> String {
     let bearer = |h: &HeaderMap, want: &str| {
@@ -99,7 +101,10 @@ async fn mock() -> String {
         .route(
             "/api/v2",
             get(|Query(q): Query<HashMap<String, String>>| async move {
-                if q.get("apikey").map(String::as_str) != Some("synthetic-key") {
+                if !matches!(
+                    q.get("apikey").map(String::as_str),
+                    Some("synthetic-key" | "a&b+c#d")
+                ) {
                     return axum::Json(json!({"error": "Invalid apikey"}));
                 }
                 match q.get("cmd").map(String::as_str) {
@@ -168,7 +173,11 @@ async fn mock() -> String {
             "/list/list.json",
             get(|| async { include_str!("fixtures/applist-sample.json") }),
         )
-        .route("/list/icons/tautulli.png", get(|| async { "PNGDATA" }))
+        .route("/list/icons/tautulli.png", get(|| async { PNG }))
+        .route(
+            "/list/icons/bad.png",
+            get(|| async { b"<html>not an image</html>".as_slice() }),
+        )
         .route(
             "/big/list.json",
             get(|| async { vec![b' '; 11 * 1024 * 1024] }),
@@ -611,11 +620,40 @@ async fn app_list_sync_fills_applications_and_icons() {
         )
     );
     assert!(!rows[0].2, "Ackee has no native port");
-    assert_eq!(
-        std::fs::read_to_string(www.join("icons/tautulli.png")).unwrap(),
-        "PNGDATA"
-    );
+    assert_eq!(std::fs::read(www.join("icons/tautulli.png")).unwrap(), PNG);
     assert!(!www.join("icons/portainer.svg").exists());
+    // Non-image bytes from the remote icon endpoint are refused.
+    rdash::enhanced::applist::download_icon(
+        &app.state.http,
+        &www,
+        &format!("{up}/list/"),
+        "bad.png",
+    )
+    .await;
+    assert!(!www.join("icons/bad.png").exists());
+
+    // Conflicting name/sha in another row is skipped without aborting the sync.
+    sqlx::query("DELETE FROM applications WHERE name = 'Ackee'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    insert_app(
+        &app.db,
+        "other-id",
+        "Ackee",
+        Some("different-sha"),
+        "icons/x.png",
+    )
+    .await;
+    let n = rdash::enhanced::applist::sync(&app.state, &format!("{up}/list/"))
+        .await
+        .unwrap();
+    assert_eq!(n, 5);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 5);
 
     // Network failure is an error for the caller, not a panic; rows stay.
     let dead = dead_url().await;
@@ -635,4 +673,118 @@ async fn app_list_sync_fills_applications_and_icons() {
         .await
         .unwrap();
     assert_eq!(count, 5);
+}
+
+#[tokio::test]
+async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
+    let app = App::new().await;
+    let up = mock().await;
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "1", "apikey": "a&b+c#d"}),
+    )
+    .await;
+    let s = app.stats(1).await;
+    assert!(s["html"].as_str().unwrap().contains("<strong>3</strong>"));
+
+    // A 401/500 JSON reply must never be treated as success.
+    let err_router = Router::new()
+        .route(
+            "/api/tokens",
+            post(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"token": "bad"})),
+                )
+            }),
+        )
+        .route(
+            "/api/auth",
+            post(|| async { (StatusCode::UNAUTHORIZED, axum::Json(json!({"jwt": "bad"}))) }),
+        )
+        .route(
+            "/api/speedtest/latest/",
+            get(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({"data": {"ping": 1}})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, err_router).await.unwrap() });
+    app.item(
+        2,
+        NPM,
+        &err_up,
+        json!({"enabled": "1", "email": "a@example.test", "password": "pw"}),
+    )
+    .await;
+    app.item(
+        3,
+        PORTAINER,
+        &err_up,
+        json!({"enabled": "1", "username": "u", "password": "p"}),
+    )
+    .await;
+    app.item(
+        4,
+        SPEEDTEST,
+        &err_up,
+        json!({"enabled": "1", "availablestats": ["ping"]}),
+    )
+    .await;
+    for id in [2, 3, 4] {
+        assert_eq!(
+            app.stats(id).await,
+            json!({"status": "inactive", "html": ""})
+        );
+    }
+
+    // Portainer skips an endpoint missing Snapshots when another endpoint has one.
+    let p_router = Router::new()
+        .route(
+            "/api/auth",
+            post(|| async { axum::Json(json!({"jwt": "ok"})) }),
+        )
+        .route(
+            "/api/endpoints",
+            get(|| async {
+                axum::Json(json!([
+                    {"Snapshots": []},
+                    {"Snapshots": [{"RunningContainerCount": 2, "StoppedContainerCount": 1}]}
+                ]))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p_up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, p_router).await.unwrap() });
+    app.item(
+        5,
+        PORTAINER,
+        &p_up,
+        json!({"enabled": "1", "username": "u", "password": "p"}),
+    )
+    .await;
+    let s = app.stats(5).await;
+    assert_eq!(s["status"], "active");
+    assert!(s["html"].as_str().unwrap().contains("<strong>2</strong>"));
+
+    // appload does not copy config from an item with a different appid.
+    app.item(
+        6,
+        NPM,
+        &up,
+        json!({"enabled": "1", "email": "npm@example.test", "password": "pw"}),
+    )
+    .await;
+    let (status, body) = app
+        .post_form("/appload", &format!("app={TAUTULLI}&item_id=6"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v["appvalue"].is_null(), "{v}");
 }

@@ -5,7 +5,6 @@
 //! is only sent to ruptime; the browser gets status and uptime per item id.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -55,17 +54,21 @@ pub fn configured() -> Option<(String, String)> {
     Some((url, key))
 }
 
-/// When the list was fetched, from which ruptime URL, and the list.
-type Cached = Mutex<Option<(Instant, String, Vec<Monitor>)>>;
+/// Largest ruptime `/api/uptime` reply accepted.
+const MAX_REPLY: usize = 4 * 1024 * 1024;
 
-fn cache() -> &'static Cached {
-    static C: OnceLock<Cached> = OnceLock::new();
-    C.get_or_init(Default::default)
-}
+/// Per-`AppState` cache of ruptime's monitor list: `(fetched_at, url, monitors)`.
+#[derive(Default)]
+pub struct UptimeCache(Mutex<Option<(Instant, String, Vec<Monitor>)>>);
 
 /// The monitor list, fresh at most [`TTL`] ago. A failed fetch keeps the last good list.
-async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> {
-    let mut c = cache().lock().await;
+async fn monitors(
+    cache: &UptimeCache,
+    http: &reqwest::Client,
+    url: &str,
+    key: &str,
+) -> Vec<Monitor> {
+    let mut c = cache.0.lock().await;
     if let Some((at, from, list)) = c.as_ref()
         && from == url
         && at.elapsed() < TTL
@@ -84,7 +87,9 @@ async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> 
             .send()
             .await
             .ok()?;
-        r.error_for_status().ok()?.json::<Reply>().await.ok()
+        let r = r.error_for_status().ok()?;
+        let body = crate::uploads::read_capped(r, MAX_REPLY).await?;
+        serde_json::from_slice::<Reply>(&body).ok()
     }
     .await;
     match fetched {
@@ -114,10 +119,11 @@ fn norm(s: &str) -> String {
 }
 
 fn host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url)
-        .ok()?
-        .host_str()
-        .map(str::to_ascii_lowercase)
+    reqwest::Url::parse(url).ok()?.host_str().map(|h| {
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    })
 }
 
 /// The monitor for an item: same host (a same-named one first), else the same name.
@@ -168,7 +174,7 @@ pub async fn uptime_json(
     let Some((url, key)) = &state.config.ruptime else {
         return Ok(Json(HashMap::new()));
     };
-    let list = monitors(&state.http, url, key).await;
+    let list = monitors(&state.uptime, &state.http, url, key).await;
     let apps = items::apps(&state.db, user.id, false).await?;
     let mut on_host: HashMap<String, usize> = HashMap::new();
     for h in apps.iter().filter_map(|i| host(&i.url)) {
@@ -208,6 +214,13 @@ mod tests {
             appdescription: None,
             role: None,
         }
+    }
+
+    #[test]
+    fn matches_ipv6_literal_host() {
+        let m = [mon("Local", Some("::1"), Some(1), true)];
+        assert_eq!(host("http://[::1]:8080/x").as_deref(), Some("::1"));
+        assert!(pick(&item("Other", "http://[::1]:8080/x"), &m, true).is_some());
     }
 
     #[test]

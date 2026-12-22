@@ -21,7 +21,7 @@
                     <span class="slider round"></span>
                 </label>
             </div>
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/items" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </header>
@@ -48,7 +48,7 @@
                 </div>
                 <div class="appoptions">
                     <div class="optdetails">
-                        <div><button id="optdetails-button" class="dark">{{ page.t("app.apps.apptype") }}</button></div>
+                        <div><button type="button" id="optdetails-button" class="dark">{{ page.t("app.apps.apptype") }}</button></div>
                         <div class="optvalue">
                             <div class="input">
                                 <select class="form-control config-item" name="appid" id="apptype" data-config="type">{% for o in applist %}<option value="{{ o.value }}"{% if o.selected %} selected="selected"{% endif %}>{{ o.label }}</option>{% endfor %}</select>
@@ -56,13 +56,13 @@
                         </div>
                     </div>
                     <div id="searchwebsite" class="optdetails">
-                        <div><button class="dark">{{ page.t("app.apps.website") }}</button></div>
+                        <div><button type="button" class="dark">{{ page.t("app.apps.website") }}</button></div>
                         <div class="optvalue">
                             <div class="input">
                             <input class="form-control" type="text" name="website" id="website"{% if !url.is_empty() %} value="{{ url }}"{% endif %} placeholder="{{ page.t("app.apps.website") }}">
                             <small class="help">Don't forget http(s)://</small>
                             </div>
-                            <div><button class="btn">Go</button></div>
+                            <div><button type="button" class="btn">Go</button></div>
                         </div>
                     </div>
                 </div>
@@ -102,14 +102,14 @@
                 <div class="icon-container">
                     <div id="appimage">
                     {%- if !icon.is_empty() %}
-                    <img src="/storage/{{ icon }}" />
+                    <img src="{{ icon_url }}" />
                     <input class="form-control" type="hidden" name="icon" id="icon" value="{{ icon }}">
                     {%- else %}
                     <img src="/img/heimdall-icon-small.png" />
                     {%- endif %}
                     </div>
                     <div class="upload-btn-wrapper">
-                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <button type="button" class="btn">{{ page.t("app.buttons.upload") }} </button>
                         <input type="file" id="upload" name="file" />
                     </div>
                 </div>
@@ -136,7 +136,7 @@
         <footer>
             <div class="section-title">&nbsp;</div>
             <div class="module-actions">
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/items" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </footer>
@@ -176,7 +176,6 @@
             })
 
             var availableTags = {{ autocomplete|safe }};
-            console.log(availableTags)
             $( "#appname" ).autocomplete({
                 source: availableTags,
                 select: function( event, ui ) {
@@ -240,7 +239,7 @@
             $('#searchwebsite').on('click', 'button.btn', function (e) {
                 e.preventDefault()
                 let websiteurl = $('#searchwebsite input').val()
-                website = btoa(websiteurl)
+                const website = btoa(websiteurl)
                 $.get(base + 'items/websitelookup/' + website, function (data) {
                     const url = new URL(websiteurl)
                     const websitedata = {}
@@ -305,7 +304,6 @@
                     if ($('#appname').val() === '' && websitedata.title) $('#appname').val(websitedata.title)
                     if ($('#appurl').val() === '') $('#appurl').val(websiteurl)
                     $('input[name=pinned]').prop('checked', true);
-                    // $('#appimage').html("<img src='"+websitedata.icons[0]+"' /><input type='hidden' name='icon' value='"+websitedata.icons[0]+"' />");
                     $('#tile-preview .app-icon').attr('src', $('#appimage img').attr('src'));
                     $('#tile-preview .title').text($('#appname').val());
                     $('#websiteiconoptions').html('<div class="header"><span>Select Icon</span><span class="selectclose">Close</span></div><div class="results"></div>')
@@ -315,9 +313,7 @@
                             $('<span class="icon-name">').text(icon.split('/').pop())
                         ));
                     })
-                    console.log(websitedata)
                 })
-                console.log(website)
             })
 
             $('.optdetails button.dark').on('click', function (e) {
@@ -344,10 +340,8 @@
                 // Drop the previous app's config at once: Save must never pair it with the new app.
                 $('#sapconfig').html('').hide();
                 if(appvalue == 'null') {
-                    $('#sapconfig').html('').hide();
                     $('#tile-preview .app-icon').attr('src', '/img/heimdall-icon-small.png');
                     $('#appimage').html("<img src='/img/heimdall-icon-small.png' />");
-                    $('#sapconfig').html('').hide();
                 } else {
                     $.post('/appload', { app: appvalue, item_id: itemId }, function(data) {
                         if (gen !== apploadGen) return;
@@ -369,19 +363,29 @@
                                 if (gen !== apploadGen) return;
                                 $('#sapconfig').html(getdata).show();
                                 // Populate fields in the loaded form with description data
-                                if (data.description) {
-                                    const description = JSON.parse(data.appvalue);
-                                    Object.keys(description).forEach(function(key) {
-                                        const value = description[key];
-                                        const field = $(`#sapconfig [name="config[${key}]"]`);
-                                        if (field.length) {
-                                            if (field.is(':checkbox')) {
-                                                field.prop('checked', value);
-                                            } else {
-                                                field.val(value);
+                                if (data.appvalue) {
+                                    let description = null;
+                                    try {
+                                        description = JSON.parse(data.appvalue);
+                                    } catch (_) {}
+                                    if (description && typeof description === 'object') {
+                                        Object.keys(description).forEach(function(key) {
+                                            const value = description[key];
+                                            const multi = $(`#sapconfig select[name="config[${key}][]"]`);
+                                            if (multi.length && Array.isArray(value)) {
+                                                multi.val(value.map(String));
+                                                return;
                                             }
-                                        }
-                                    });
+                                            const field = $(`#sapconfig [name="config[${key}]"]`);
+                                            if (field.length) {
+                                                if (field.is(':checkbox')) {
+                                                    field.prop('checked', value === true || value === 1 || value === '1');
+                                                } else {
+                                                    field.val(value);
+                                                }
+                                            }
+                                        });
+                                    }
                                 }
                             });
                         } else {

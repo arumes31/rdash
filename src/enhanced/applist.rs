@@ -142,14 +142,24 @@ pub async fn download_icon(http: &reqwest::Client, www: &Path, source: &str, ico
         return;
     };
     let dest = www.join("icons").join(icon);
-    if dest.exists() {
+    if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
         return;
     }
     let Some(b) = fetch(http, &format!("{source}icons/{icon}"), MAX_IMAGE).await else {
         return;
     };
+    if crate::uploads::sniff_image(&b, true).is_none() {
+        tracing::warn!("icon {icon} is not a valid image");
+        return;
+    }
     let _ = tokio::fs::create_dir_all(dest.parent().unwrap()).await;
-    if let Err(e) = tokio::fs::write(&dest, &b).await {
+    let tmp = dest.with_extension(format!("{}.tmp", crate::auth::random_token()));
+    if let Err(e) = tokio::fs::write(&tmp, &b).await {
+        tracing::warn!("saving icon {icon}: {e}");
+        return;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
         tracing::warn!("saving icon {icon}: {e}");
     }
 }
@@ -166,7 +176,16 @@ pub async fn sync(state: &AppState, source: &str) -> anyhow::Result<usize> {
     // journal) would keep the database locked for readers for seconds.
     let mut tx = state.db.begin().await?;
     for app in &list.apps {
-        applications::upsert(&mut *tx, &to_row(app)).await?;
+        let row = to_row(app);
+        if applications::has_conflict(&mut *tx, &row).await? {
+            tracing::warn!(
+                appid = %row.appid,
+                name = %row.name,
+                "skipping conflicting app list entry"
+            );
+            continue;
+        }
+        applications::upsert(&mut *tx, &row).await?;
     }
     tx.commit().await?;
     let used: Vec<String> =

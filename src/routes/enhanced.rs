@@ -125,6 +125,7 @@ async fn test_config(
     if !missing.is_empty()
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
+        && item.appid.as_deref() == Some(app.appid())
     {
         let stored = enhanced::item_config(&item);
         if stored.get("url").map(php_string) == Some(get("url")) {
@@ -152,10 +153,8 @@ async fn test_config(
 
 /// `{app, item_id}` from a urlencoded (item form) or JSON (import) body.
 fn appload_input(headers: &HeaderMap, body: &[u8]) -> (Option<String>, Option<String>) {
-    let json_body = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("json"));
+    let mt = crate::uploads::media_type(headers);
+    let json_body = mt == "application/json" || mt.ends_with("+json");
     let map: Map<String, Value> = if json_body {
         serde_json::from_slice(body).unwrap_or_default()
     } else {
@@ -211,8 +210,9 @@ async fn appload(
         )
             .into_response());
     };
-    // Application::getApp: make sure the icon is in place locally.
-    if let Some(icon) = &app.icon
+    // Application::getApp: make sure the icon is in place locally (list apps only).
+    if app.sha.is_some()
+        && let Some(icon) = &app.icon
         && !icon.contains("://")
     {
         let www = state.config.www_dir();
@@ -225,7 +225,9 @@ async fn appload(
     };
     if let Some(native) = enhanced::find(&app.appid) {
         let item = match item_id.and_then(|i| i.parse::<i64>().ok()) {
-            Some(id) => items::find(&state.db, user.id, id).await?,
+            Some(id) => items::find(&state.db, user.id, id)
+                .await?
+                .filter(|i| i.appid.as_deref() == Some(app.appid.as_str())),
             None => first_item_with_appid(&state, user.id, &app.appid).await?,
         };
         out.insert("custom".into(), json!(format!("{}.config", native.name())));

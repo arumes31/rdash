@@ -15,9 +15,13 @@ impl Portainer {
             .request(Method::POST, &up.url("api/auth"))
             .json(&json!({"username": up.get("username"), "password": up.get("password")}));
         let reply = up.send(req).await.ok_or("Could not connect to Portainer")?;
+        if !(200..300).contains(&reply.status) {
+            return Err("Invalid credentials");
+        }
         reply
             .json()
             .and_then(|j| j.get("jwt")?.as_str().map(str::to_string))
+            .filter(|t| !t.is_empty())
             .ok_or("Invalid credentials")
     }
 }
@@ -57,10 +61,16 @@ impl EnhancedApp for Portainer {
                 .request(Method::GET, &up.url("api/endpoints?limit=100&start=0"))
                 .header("Accept", "application/json")
                 .bearer_auth(token);
-            let endpoints = up
+            let reply = up
                 .send(req)
                 .await
-                .context("Could not connect to Portainer")?
+                .context("Could not connect to Portainer")?;
+            anyhow::ensure!(
+                (200..300).contains(&reply.status),
+                "Portainer answered {}",
+                reply.status
+            );
+            let endpoints = reply
                 .json()
                 .and_then(|j| j.as_array().cloned())
                 .context("No endpoints")?;
@@ -68,15 +78,17 @@ impl EnhancedApp for Portainer {
                 bail!("No endpoints");
             }
             let (mut running, mut stopped) = (0f64, 0f64);
+            let mut seen_snapshot = false;
             for e in &endpoints {
-                let snap = e
-                    .get("Snapshots")
-                    .and_then(|s| s.get(0))
-                    .context("No snapshots")?;
+                let Some(snap) = e.get("Snapshots").and_then(|s| s.get(0)) else {
+                    continue;
+                };
+                seen_snapshot = true;
                 let count = |k: &str| snap.get(k).and_then(as_number).unwrap_or(0.0);
                 running += count("RunningContainerCount");
                 stopped += count("StoppedContainerCount");
             }
+            anyhow::ensure!(seen_snapshot, "No snapshots");
             Ok(Stats {
                 status: if running != 0.0 || stopped != 0.0 {
                     "active"

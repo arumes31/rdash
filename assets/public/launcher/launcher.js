@@ -66,10 +66,9 @@
     // Only what needs a look gets a word on the tile; the rest is in the tooltip.
     c.flag.textContent = s && s.status !== 'up' ? (NAMES[s.status] || s.status) : '';
     if (s) {
-      var pct = Math.floor(s.uptime * 1000) / 10;
+      var pct = Math.floor(s.uptime * 1000 + 1e-9) / 10;
       c.link.title = a.title + ', ' + (NAMES[s.status] || s.status) + ', ' + pct + '% over 24h' + (s.ping != null ? ', ' + Math.round(s.ping) + ' ms' : '') + ' (ruptime: ' + s.monitor + ')';
     } else c.link.title = a.title;
-    if (live[a.id] != null) c.live.innerHTML = live[a.id];
   }
   function summary() {
     var n = { up: 0, down: 0, maintenance: 0, other: 0, none: 0 }, total = 0, seen = 0;
@@ -91,7 +90,7 @@
       if (k) sum.appendChild(document.createTextNode(' \u2022 '));
       h('span', p[1], sum, p[0]);
     });
-    online.textContent = seen ? Math.floor(total / seen * 10000) / 100 + '% Online' : '';
+    online.textContent = seen ? Math.floor(total / seen * 10000 + 1e-9) / 100 + '% Online' : '';
   }
   function tick() {
     var d = new Date();
@@ -109,12 +108,18 @@
       .then(function (map) { if (!map || nr <= shown) return; shown = nr; status = map; apps.forEach(detail); summary(); })
       .catch(function () {});
   }
+  var statSeq = {};
   function stats() {
     apps.forEach(function (a) {
       if (!a.live) return;
+      var nr = statSeq[a.id] = (statSeq[a.id] || 0) + 1;
       fetch('/get_stats/' + a.id, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) { if (j && j.html != null) { live[a.id] = j.html; detail(a); } })
+        .then(function (j) {
+          if (!j || j.html == null || nr !== statSeq[a.id] || live[a.id] === j.html) return;
+          live[a.id] = j.html;
+          if (tiles[a.id]) tiles[a.id].live.innerHTML = j.html;
+        })
         .catch(function () {});
     });
   }

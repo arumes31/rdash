@@ -86,6 +86,7 @@ async fn healthcheck() -> ExitCode {
         probe_addr(&rdash::config::listen_addr())
     );
     let client = match reqwest::Client::builder()
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(5))
         .build()
     {
