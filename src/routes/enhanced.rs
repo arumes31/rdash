@@ -219,13 +219,14 @@ async fn appload(
         )
             .into_response());
     };
-    // Application::getApp: make sure the icon is in place locally (list apps only).
-    if app.sha.is_some()
-        && let Some(icon) = &app.icon
-        && !icon.contains("://")
-    {
+    // Application::getApp: make sure the icon is in place locally (list apps or built-ins).
+    if let Some(icon) = &app.icon {
         let www = state.config.www_dir();
-        applist::download_icon(&state.http, &www, applist::APPSOURCE, icon).await;
+        if app.sha.is_some() && !icon.contains("://") {
+            applist::download_icon(&state.http, &www, applist::APPSOURCE, icon).await;
+        } else if app.sha.is_none() {
+            applist::ensure_builtin_icon(&www, icon).await;
+        }
     }
 
     let mut out = match serde_json::to_value(&app)? {

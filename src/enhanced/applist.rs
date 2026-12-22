@@ -21,6 +21,7 @@ use crate::uploads::{MAX_IMAGE, read_capped};
 /// `config('app.appsource')`.
 pub const APPSOURCE: &str = "https://appslist.heimdall.site/";
 const BUNDLED: &[u8] = include_bytes!("../../assets/supportedapps.json");
+const RDOCKR_ICON: &[u8] = include_bytes!("../../assets/icons/rdockr.svg");
 /// Largest list.json accepted (the bundled one is ~320 KB).
 const MAX_LIST: usize = 10 * 1024 * 1024;
 /// Request-triggered refreshes run at most this often.
@@ -273,7 +274,54 @@ fn from_row(a: Application) -> ListApp {
     }
 }
 
-/// `Application::single($appid)`: the list entry, else a private app from the
+/// Built-in apps shipped by rdash that are absent from Heimdall's public list.
+fn builtins() -> Vec<ListApp> {
+    vec![ListApp {
+        appid: super::rdockr::APPID.into(),
+        name: "rdockr".into(),
+        website: Some("https://github.com/arumes31/rdockr".into()),
+        license: Some("MIT".into()),
+        description: Some(
+            "Lightweight Docker and Kubernetes management UI, Portainer API compatible.".into(),
+        ),
+        enhanced: true,
+        tile_background: dark(),
+        icon: Some("icons/rdockr.svg".into()),
+        config: None,
+        sha: None,
+        class: Some(class_of("rdockr")),
+    }]
+}
+
+/// True when `icon` names a built-in icon owned by rdash rather than a user upload.
+pub fn is_builtin_icon(icon: &str) -> bool {
+    matches!(icon.trim_start_matches("icons/"), "rdockr.svg")
+}
+
+/// Copies a built-in app icon to `<www>/icons/<icon>` when it is not yet on disk.
+pub async fn ensure_builtin_icon(www: &Path, icon: &str) {
+    let (file, bytes) = match icon.trim_start_matches("icons/") {
+        "rdockr.svg" => ("rdockr.svg", RDOCKR_ICON),
+        _ => return,
+    };
+    let dest = www.join("icons").join(file);
+    if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+        return;
+    }
+    let _ = tokio::fs::create_dir_all(dest.parent().unwrap()).await;
+    let tmp = dest.with_extension(format!("{}.tmp", crate::auth::random_token()));
+    if let Err(e) = tokio::fs::write(&tmp, bytes).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        tracing::warn!("saving built-in icon {file}: {e}");
+        return;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        tracing::warn!("saving built-in icon {file}: {e}");
+    }
+}
+
+/// `Application::single($appid)`: the list entry, built-in apps, else a private app from the
 /// database, with its class.
 pub async fn single(state: &AppState, appid: &str) -> sqlx::Result<Option<ListApp>> {
     if let Some(app) = state.apps.list().iter().find(|a| a.appid == appid) {
@@ -282,14 +330,24 @@ pub async fn single(state: &AppState, appid: &str) -> sqlx::Result<Option<ListAp
             ..app.clone()
         }));
     }
+    if let Some(app) = builtins().into_iter().find(|a| a.appid == appid) {
+        return Ok(Some(app));
+    }
     Ok(applications::find_by_appid(&state.db, appid)
         .await?
         .map(from_row))
 }
 
-/// `Application::applist()`: the list by name, then private apps from the database.
+/// `Application::applist()`: the list merged with built-in apps by name, then private apps from
+/// the database.
 pub async fn all(state: &AppState) -> sqlx::Result<Vec<ListApp>> {
     let mut apps: Vec<ListApp> = state.apps.list().as_ref().clone();
+    for b in builtins() {
+        if !apps.iter().any(|a| a.appid == b.appid) {
+            apps.push(b);
+        }
+    }
+    apps = sorted(apps);
     let known: HashSet<String> = apps.iter().map(|a| a.appid.clone()).collect();
     for row in applications::all(&state.db).await? {
         if !known.contains(&row.appid) {

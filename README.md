@@ -177,10 +177,10 @@ includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19).
 
 ### Enhanced apps
 
-These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager** and
-**Portainer**. Every other app works as a normal tile or card. Item configuration is stored in
-Heimdall's format. Passwords and API keys are kept on save, but only while the app's URL stays the
-same.
+These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager**,
+**Portainer** and **rdockr**. Every other app works as a normal tile or card. Item configuration
+is stored in Heimdall's format. Passwords and API keys are kept on save, but only while the app's
+URL stays the same.
 
 ### Not supported
 
@@ -217,7 +217,7 @@ flowchart LR
         S --> H[Route handlers<br/>dash · items · tags · users · settings]
         H --> T[askama templates]
         H --> D[(SQLite<br/>Heimdall schema)]
-        H --> E[Enhanced apps<br/>Tautulli · Speedtest · NPM · Portainer]
+        H --> E[Enhanced apps<br/>Tautulli · Speedtest · NPM · Portainer · rdockr]
         H --> U[ruptime client<br/>30 s cache]
     end
     D --- V[/config volume/]

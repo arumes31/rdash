@@ -16,6 +16,7 @@ const TAUTULLI: &str = "93ce76191583a25ac33c1918c5ad0b8a5f260451";
 const SPEEDTEST: &str = "c106a4464d1b08d0e35edb92ddfabae6f9dc765f";
 const NPM: &str = "cbfad988a16a9fbcc1812bc206afcc1f73dd36de";
 const PORTAINER: &str = "07b796b3a10eaa8b6f485ed2379187a39400b459";
+const RDOCKR: &str = "c7dd72a3ec37da753afb67bff74d8f0cb3243f80";
 
 struct App {
     dir: TempDir,
@@ -817,4 +818,401 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(msg, "Successfully communicated with the API");
+}
+
+#[tokio::test]
+async fn rdockr_livestats_and_jwt_cache() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let app = App::new().await;
+    let logins = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(AtomicUsize::new(0));
+    let reject_first_token = Arc::new(AtomicBool::new(false));
+    let logins_auth = logins.clone();
+    let mode_ep = mode.clone();
+    let reject_ep = reject_first_token.clone();
+
+    let router = Router::new()
+        .route(
+            "/api/auth",
+            post(move |axum::Json(b): axum::Json<Value>| {
+                let logins = logins_auth.clone();
+                async move {
+                    if b == json!({"username": "admin", "password": "pw"}) {
+                        let n = logins.fetch_add(1, Ordering::SeqCst) + 1;
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({"jwt": format!("rdockr-jwt-{n}")})),
+                        )
+                    } else {
+                        (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            axum::Json(json!({"message": "Invalid credentials"})),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/endpoints",
+            get(move |h: HeaderMap| {
+                let mode = mode_ep.load(Ordering::SeqCst);
+                let reject_first = reject_ep.load(Ordering::SeqCst);
+                async move {
+                    let auth = h
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if reject_first && auth == "Bearer rdockr-jwt-1" {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                    }
+                    if !auth.starts_with("Bearer rdockr-jwt-") {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                    }
+                    let body = match mode {
+                        0 => json!([
+                            {"Type": 1, "Snapshots": [{
+                                "RunningContainerCount": 5,
+                                "StoppedContainerCount": 2,
+                                "UnhealthyContainerCount": 0
+                            }]},
+                            {"Type": 5}
+                        ]),
+                        1 => json!([
+                            {"Type": 1, "Snapshots": [{
+                                "RunningContainerCount": 4,
+                                "StoppedContainerCount": 1,
+                                "UnhealthyContainerCount": 1
+                            }]}
+                        ]),
+                        2 => json!([
+                            {"Type": 1, "Snapshots": [{
+                                "RunningContainerCount": 0,
+                                "StoppedContainerCount": 0,
+                                "UnhealthyContainerCount": 0
+                            }]}
+                        ]),
+                        _ => json!([{"Type": 5}, {"Type": 1, "Snapshots": []}]),
+                    };
+                    (StatusCode::OK, axum::Json(body))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    app.item(
+        1,
+        RDOCKR,
+        &up,
+        json!({"enabled": "1", "dataonly": "1", "username": "admin", "password": "pw", "ignore_tls": "0"}),
+    )
+    .await;
+
+    // Mixed Docker + Kubernetes endpoints: sums snapshotted ones, hides Unhealthy when 0.
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "active");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.contains("<span class=\"title\">Running</span>"));
+    assert!(html.contains("<strong>5</strong>"));
+    assert!(html.contains("<span class=\"title\">Stopped</span>"));
+    assert!(html.contains("<strong>2</strong>"));
+    assert!(!html.contains("Unhealthy"), "{html}");
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+
+    // Second poll reuses cached JWT.
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "active");
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+
+    // Invalidated first token triggers one re-login and succeeds.
+    reject_first_token.store(true, Ordering::SeqCst);
+    mode.store(1, Ordering::SeqCst);
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "active");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.contains("<strong>4</strong>"));
+    assert!(html.contains("<span class=\"title\">Unhealthy</span>"));
+    assert!(html.contains("<strong>1</strong>"));
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+
+    // Valid zero-count Docker snapshot stays active.
+    mode.store(2, Ordering::SeqCst);
+    let s = app.stats(1).await;
+    assert_eq!(s["status"], "active");
+    let html = s["html"].as_str().unwrap();
+    assert!(html.contains("<span class=\"title\">Running</span>"));
+    assert!(html.contains("<strong>0</strong>"));
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+
+    // Changing ignore_tls policy does not reuse a cached JWT from the other policy.
+    app.item(
+        2,
+        RDOCKR,
+        &up,
+        json!({"enabled": "1", "dataonly": "1", "username": "admin", "password": "pw", "ignore_tls": "1"}),
+    )
+    .await;
+    let s = app.stats(2).await;
+    assert_eq!(s["status"], "active");
+    assert_eq!(logins.load(Ordering::SeqCst), 3);
+
+    // All endpoints missing Snapshots -> graceful inactive response.
+    mode.store(3, Ordering::SeqCst);
+    assert_eq!(
+        app.stats(1).await,
+        json!({"status": "inactive", "html": ""})
+    );
+}
+
+#[tokio::test]
+async fn rdockr_test_config_messages() {
+    let app = App::new().await;
+    let dead = dead_url().await;
+    let router = Router::new().route(
+        "/api/auth",
+        post(|axum::Json(b): axum::Json<Value>| async move {
+            match (b["username"].as_str(), b["password"].as_str()) {
+                (Some("admin"), Some("pw")) => {
+                    (StatusCode::OK, axum::Json(json!({"jwt": "test-jwt"})))
+                }
+                (Some("locked"), _) => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(json!({"message": "Too many failed login attempts"})),
+                ),
+                _ => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::Json(json!({"message": "Invalid credentials"})),
+                ),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let ok = format!(
+        "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
+        enc(&up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &ok).await,
+        (
+            StatusCode::OK,
+            "Successfully communicated with the API".into()
+        )
+    );
+
+    let wrong = format!(
+        "data[url]={}&data[username]=admin&data[password]=wrong&data[type]={RDOCKR}",
+        enc(&up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &wrong).await.1,
+        "Invalid credentials"
+    );
+
+    let limited = format!(
+        "data[url]={}&data[username]=locked&data[password]=pw&data[type]={RDOCKR}",
+        enc(&up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &limited).await.1,
+        "Too many failed login attempts"
+    );
+
+    let down = format!(
+        "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
+        enc(&dead)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &down).await.1,
+        "Could not connect to rdockr"
+    );
+
+    // Edit mode reuses stored password only for the exact stored URL.
+    app.item(
+        10,
+        RDOCKR,
+        &up,
+        json!({"enabled": "1", "username": "admin", "password": "pw"}),
+    )
+    .await;
+    let stored = format!(
+        "data[url]={}&data[username]=admin&data[password]=&data[id]=10&data[type]={RDOCKR}",
+        enc(&up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &stored).await.1,
+        "Successfully communicated with the API"
+    );
+    let moved = format!(
+        "data[url]={}&data[username]=admin&data[password]=&data[id]=10&data[type]={RDOCKR}",
+        enc(&format!("{up}/"))
+    );
+    assert_eq!(
+        app.post_form("/test_config", &moved).await.1,
+        "Invalid credentials"
+    );
+
+    // 307 redirect on api/auth is never followed, so credentials are not replayed elsewhere.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let leaked = Arc::new(AtomicBool::new(false));
+    let leaked_trap = leaked.clone();
+    let trap_router = Router::new().route(
+        "/trap",
+        post(move || {
+            leaked_trap.store(true, Ordering::SeqCst);
+            async { (StatusCode::OK, axum::Json(json!({"jwt": "stolen"}))) }
+        }),
+    );
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}/trap", trap_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(trap_listener, trap_router).await.unwrap() });
+    let redir_router = Router::new().route(
+        "/api/auth",
+        post(move || {
+            let loc = trap_url.clone();
+            async move { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]) }
+        }),
+    );
+    let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_up = format!("http://{}", redir_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(redir_listener, redir_router).await.unwrap() });
+    let redir = format!(
+        "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
+        enc(&redir_up)
+    );
+    assert_eq!(
+        app.post_form("/test_config", &redir).await.1,
+        "Invalid credentials"
+    );
+    assert!(
+        !leaked.load(Ordering::SeqCst),
+        "credentials were redirected"
+    );
+}
+
+#[tokio::test]
+async fn rdockr_catalog_form_icon_sync_and_save() {
+    let app = App::new().await;
+    let up = mock().await;
+
+    // Item create form lists rdockr in dropdown and autocomplete; also grab session + CSRF token.
+    let res = app
+        .router
+        .clone()
+        .oneshot(Request::get("/items/create").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let html =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains(&format!("<option value=\"{RDOCKR}\"")));
+    assert!(html.contains("\"label\":\"rdockr\""));
+    let marker = "name=\"_token\" value=\"";
+    let start = html.find(marker).unwrap() + marker.len();
+    let end = html[start..].find('"').unwrap() + start;
+    let csrf = &html[start..end];
+
+    // /single/{RDOCKR}
+    let (status, body) = app.get(&format!("/single/{RDOCKR}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["name"], "rdockr");
+    assert_eq!(v["enhanced"], true);
+    assert_eq!(v["class"], "App\\SupportedApps\\rdockr\\rdockr");
+
+    // /view/rdockr.config
+    let (status, cfg_html) = app.get("/view/rdockr.config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cfg_html.contains("name=\"config[dataonly]\" value=\"1\""));
+    assert!(cfg_html.contains("id=\"override_url\""));
+    assert!(cfg_html.contains("name=\"config[username]\""));
+    assert!(cfg_html.contains("name=\"config[password]\""));
+    assert!(cfg_html.contains("name=\"config[ignore_tls]\""));
+
+    // /appload materializes the local SVG and serves it under /storage/icons/rdockr.svg.
+    let (status, body) = app.post_form("/appload", &format!("app={RDOCKR}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["custom"], "rdockr.config");
+    assert_eq!(v["icon"], "rdockr.svg");
+    assert_eq!(v["iconview"], "/storage/icons/rdockr.svg");
+    let icon_path = app.dir.path().join("www/icons/rdockr.svg");
+    assert!(icon_path.exists());
+    let (status, svg) = app.get("/storage/icons/rdockr.svg").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(svg.contains("<svg"), "{svg}");
+
+    // applist::sync preserves rdockr in applist::all and applist::single.
+    rdash::enhanced::applist::sync(&app.state, &format!("{up}/list/"))
+        .await
+        .unwrap();
+    assert!(
+        rdash::enhanced::applist::single(&app.state, RDOCKR)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        rdash::enhanced::applist::all(&app.state)
+            .await
+            .unwrap()
+            .iter()
+            .any(|a| a.appid == RDOCKR)
+    );
+
+    // POST /items creates a rdockr item and ensures the built-in icon exists even if removed.
+    std::fs::remove_file(&icon_path).unwrap();
+    let form = format!(
+        "_token={}&title=rdockr&url={}&appid={RDOCKR}&icon=icons%2Frdockr.svg&pinned=1&config[enabled]=1&config[dataonly]=1&config[username]=admin&config[password]=pw",
+        enc(csrf),
+        enc("https://rdockr.example.test")
+    );
+    let (status, _) = app
+        .send(
+            Request::post("/items")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(icon_path.exists());
+    let row: (String, String, String) =
+        sqlx::query_as("SELECT appid, class, icon FROM items WHERE title = 'rdockr'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            RDOCKR.into(),
+            "App\\SupportedApps\\rdockr\\rdockr".into(),
+            "icons/rdockr.svg".into()
+        )
+    );
+
+    // Built-in icon survives remove_replaced even when no item references it anymore.
+    sqlx::query("DELETE FROM items WHERE title = 'rdockr'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    rdash::uploads::remove_replaced(&app.state, Some("icons/rdockr.svg"), None).await;
+    assert!(icon_path.exists());
 }
