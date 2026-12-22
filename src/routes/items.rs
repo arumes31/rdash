@@ -376,6 +376,9 @@ async fn store_logic(
         }
     }
 
+    if let Some(icon) = it.icon.as_deref() {
+        applist::ensure_builtin_icon(&state.config.www_dir(), icon).await;
+    }
     uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing).await;
     let mut config = check_config(input.map.get("config"));
     // An edit form does not send stored secrets back: keep them. Heimdall's JS shows "*****" as a

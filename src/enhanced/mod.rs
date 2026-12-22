@@ -7,6 +7,7 @@
 pub mod applist;
 mod npm;
 mod portainer;
+mod rdockr;
 mod speedtest;
 mod tautulli;
 
@@ -77,6 +78,7 @@ pub static APPS: &[&dyn EnhancedApp] = &[
     &speedtest::SpeedtestTracker,
     &npm::NginxProxyManager,
     &portainer::Portainer,
+    &rdockr::Rdockr,
 ];
 
 pub fn find(appid: &str) -> Option<&'static dyn EnhancedApp> {
