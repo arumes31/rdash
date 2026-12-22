@@ -108,7 +108,7 @@
       .then(function (map) { if (!map || nr <= shown) return; shown = nr; status = map; apps.forEach(detail); summary(); })
       .catch(function () {});
   }
-  var statSeq = {};
+  var statSeq = {}, statShown = {};
   function stats() {
     apps.forEach(function (a) {
       if (!a.live) return;
@@ -116,7 +116,9 @@
       fetch('/get_stats/' + a.id, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) {
-          if (!j || j.html == null || nr !== statSeq[a.id] || live[a.id] === j.html) return;
+          if (!j || j.html == null || nr <= (statShown[a.id] || 0)) return;
+          statShown[a.id] = nr;
+          if (live[a.id] === j.html) return;
           live[a.id] = j.html;
           if (tiles[a.id]) tiles[a.id].live.innerHTML = j.html;
         })

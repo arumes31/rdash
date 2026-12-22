@@ -912,7 +912,9 @@ async fn health_ipv4_mapped_loopback_and_no_cookie_on_limit() {
     for _ in 0..30 {
         let res = ext.get("/health").await;
         assert_eq!(res.status, StatusCode::OK);
+        assert!(res.headers.get(header::SET_COOKIE).is_none());
     }
+    ext.cookie = None;
     let res = ext.get("/health").await;
     assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(res.headers.get(header::SET_COOKIE).is_none());

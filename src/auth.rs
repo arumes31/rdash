@@ -125,12 +125,13 @@ impl Revoked {
         now_ms().max(before.saturating_add(1))
     }
 
-    /// Ends every login of `user` made until now. The file is written under the lock, so a stale
-    /// snapshot never replaces a newer one. On error the revocation still holds in memory and is
-    /// saved with the next one.
+    /// Ends every login of `user` made until now (including any issued ahead of wall time by
+    /// `issue()` during clock skew). The file is written under the lock, so a stale snapshot never
+    /// replaces a newer one. On error the revocation still holds in memory and is saved next time.
     fn revoke(&self, user: i64) -> std::io::Result<()> {
         let mut b = self.before.lock().unwrap();
-        let cut = now_ms().max(b.get(&user).copied().unwrap_or(0));
+        let prev = b.get(&user).copied().unwrap_or(0);
+        let cut = now_ms().max(prev.saturating_add(1));
         b.insert(user, cut);
         let Some(path) = &self.path else {
             return Ok(());
@@ -394,12 +395,13 @@ pub async fn session_middleware(
     }
 
     let session = Session(Arc::new(Mutex::new(data)));
+    let is_health = parts.uri.path() == "/health";
     let mut req = Request::from_parts(parts, body);
     req.extensions_mut().insert(session.clone());
     let res = next.run(req).await;
 
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
-    if cookie_raw.as_deref() == Some(now.as_str()) {
+    if is_health || cookie_raw.as_deref() == Some(now.as_str()) {
         return res;
     }
     let cookie = Cookie::build((COOKIE, now))
@@ -774,6 +776,18 @@ async fn home(session: Session, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoke_covers_sessions_issued_during_clock_skew() {
+        let r = Revoked::default();
+        let future = now_ms() + 60_000;
+        r.before.lock().unwrap().insert(1, future);
+        let issued = r.issue(1);
+        assert!(issued > future);
+        assert!(r.valid(1, issued));
+        r.revoke(1).unwrap();
+        assert!(!r.valid(1, issued));
+    }
 
     #[test]
     fn token_shape() {

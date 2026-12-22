@@ -453,7 +453,7 @@ async fn store_logic(
         Ok(id) => id,
         Err(e) => {
             if let Some(path) = new_icon_file.as_deref() {
-                uploads::remove_stored(&state.config, path).await;
+                uploads::remove_replaced(state, Some(path), None).await;
             }
             return Err(e);
         }

@@ -648,7 +648,8 @@ async fn app_list_sync_fills_applications_and_icons() {
     let n = rdash::enhanced::applist::sync(&app.state, &format!("{up}/list/"))
         .await
         .unwrap();
-    assert_eq!(n, 5);
+    assert_eq!(n, 4);
+    assert_eq!(app.state.apps.list().len(), 4);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM applications")
         .fetch_one(&app.db)
         .await
@@ -744,7 +745,7 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
         );
     }
 
-    // Portainer skips an endpoint missing Snapshots when another endpoint has one.
+    // Portainer rejects mixed endpoints when any endpoint lacks Snapshots rather than showing partial totals.
     let p_router = Router::new()
         .route(
             "/api/auth",
@@ -769,9 +770,10 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
         json!({"enabled": "1", "username": "u", "password": "p"}),
     )
     .await;
-    let s = app.stats(5).await;
-    assert_eq!(s["status"], "active");
-    assert!(s["html"].as_str().unwrap().contains("<strong>2</strong>"));
+    assert_eq!(
+        app.stats(5).await,
+        json!({"status": "inactive", "html": ""})
+    );
 
     // appload does not copy config from an item with a different appid.
     app.item(
@@ -787,4 +789,32 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert!(v["appvalue"].is_null(), "{v}");
+
+    // Items migrated with appid = NULL still match through their class in appload and test_config.
+    sqlx::query(
+        "INSERT INTO items (id, title, url, pinned, \"order\", type, user_id, appid, class, description) \
+         VALUES (7, 'Legacy Tautulli', ?, 1, 0, 0, 1, NULL, 'App\\SupportedApps\\Tautulli\\Tautulli', ?)",
+    )
+    .bind(&up)
+    .bind(json!({"enabled": "1", "apikey": "synthetic-key"}).to_string())
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let (status, body) = app
+        .post_form("/appload", &format!("app={TAUTULLI}&item_id=7"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["appvalue"].as_str(), Some(r#"{"enabled":"1"}"#));
+    let (status, msg) = app
+        .post_form(
+            "/test_config",
+            &format!(
+                "data[url]={}&data[apikey]=&data[id]=7&data[type]={TAUTULLI}",
+                enc(&up)
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(msg, "Successfully communicated with the API");
 }

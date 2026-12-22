@@ -59,15 +59,8 @@ impl RateLimiter {
         if hits.len() >= SWEEP_THRESHOLD {
             hits.retain(|_, (expires, _)| *expires > now);
         }
-        if hits.len() >= MAX_KEYS
-            && let Some(oldest) = hits
-                .iter()
-                .min_by_key(|(_, (expires, _))| *expires)
-                .map(|(k, _)| k.clone())
-        {
-            hits.remove(&oldest);
-        }
-        if max == 0 {
+        // Fail closed for new keys at capacity instead of evicting another caller's live limit.
+        if hits.len() >= MAX_KEYS || max == 0 {
             return false;
         }
         hits.insert(key.to_string(), (now + window, 1));
@@ -102,9 +95,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         assert!(l.hit("short", 1, Duration::from_secs(60)));
         assert!(!l.hit("long", 1, Duration::from_secs(60)));
-        for i in 0..(MAX_KEYS + 10) {
+        let used = l.hits.lock().unwrap().len();
+        for i in 0..(MAX_KEYS - used) {
             assert!(l.hit(&format!("k{i}"), 1, Duration::from_secs(60)));
         }
-        assert!(l.hits.lock().unwrap().len() <= MAX_KEYS);
+        assert!(!l.hit("overflow", 1, Duration::from_secs(60)));
+        assert!(!l.hit("long", 1, Duration::from_secs(60)));
+        assert_eq!(l.hits.lock().unwrap().len(), MAX_KEYS);
     }
 }

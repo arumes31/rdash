@@ -78,17 +78,15 @@ impl EnhancedApp for Portainer {
                 bail!("No endpoints");
             }
             let (mut running, mut stopped) = (0f64, 0f64);
-            let mut seen_snapshot = false;
             for e in &endpoints {
-                let Some(snap) = e.get("Snapshots").and_then(|s| s.get(0)) else {
-                    continue;
-                };
-                seen_snapshot = true;
+                let snap = e
+                    .get("Snapshots")
+                    .and_then(|s| s.get(0))
+                    .context("No snapshots")?;
                 let count = |k: &str| snap.get(k).and_then(as_number).unwrap_or(0.0);
                 running += count("RunningContainerCount");
                 stopped += count("StoppedContainerCount");
             }
-            anyhow::ensure!(seen_snapshot, "No snapshots");
             Ok(Stats {
                 status: if running != 0.0 || stopped != 0.0 {
                     "active"

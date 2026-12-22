@@ -95,6 +95,15 @@ async fn get_stats(
     })
 }
 
+/// Matches an item to an enhanced app by `appid`, falling back to `class` when `appid` is null
+/// (as Heimdall rows created before `appid` was added do, matching `items::form_page`).
+fn item_matches_app(item: &Item, app: &dyn enhanced::EnhancedApp) -> bool {
+    match item.appid.as_deref() {
+        Some(id) => id == app.appid(),
+        None => item.class.as_deref() == Some(applist::class_of(app.name()).as_str()),
+    }
+}
+
 /// `testConfig`: posts `data[...]` (config items, `url`, `type` = appid, `id`); answers
 /// with the app's test message as text.
 async fn test_config(
@@ -125,7 +134,7 @@ async fn test_config(
     if !missing.is_empty()
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
-        && item.appid.as_deref() == Some(app.appid())
+        && item_matches_app(&item, app)
     {
         let stored = enhanced::item_config(&item);
         if stored.get("url").map(php_string) == Some(get("url")) {
@@ -227,7 +236,7 @@ async fn appload(
         let item = match item_id.and_then(|i| i.parse::<i64>().ok()) {
             Some(id) => items::find(&state.db, user.id, id)
                 .await?
-                .filter(|i| i.appid.as_deref() == Some(app.appid.as_str())),
+                .filter(|i| item_matches_app(i, native)),
             None => first_item_with_appid(&state, user.id, &app.appid).await?,
         };
         out.insert("custom".into(), json!(format!("{}.config", native.name())));
