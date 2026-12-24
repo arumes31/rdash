@@ -1,8 +1,8 @@
 <h1 align="center">
   <picture>
-    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=3">
-    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=3">
-    <img src="docs/assets/rdash-hero-dark.png?v=3" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=4">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=4">
+    <img src="docs/assets/rdash-hero-dark.png?v=4" width="100%" alt="rdash logo, a stag in a Rust-orange gear: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
   </picture>
 </h1>
 
@@ -162,7 +162,9 @@ as in Heimdall.
 - With ruptime, the head shows the average uptime and counts the apps that are up, down and not
   monitored; every card has a status dot, a card that is down turns red, and its tooltip has the
   uptime and ping. Enhanced apps show their live stats under the name.
-- The homepage search with the *tiles* provider fades out apps that do not match.
+- The head always has a search box. It filters the apps; with the homepage search on in the
+  settings it is Heimdall's search form, so the other providers work too (*tiles* fades out apps
+  that do not match).
 
 ### Availability from ruptime
 
@@ -175,10 +177,10 @@ includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19).
 
 ### Enhanced apps
 
-These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager** and
-**Portainer**. Every other app works as a normal tile or card. Item configuration is stored in
-Heimdall's format. Passwords and API keys are kept on save, but only while the app's URL stays the
-same.
+These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager**,
+**Portainer** and **rdockr**. Every other app works as a normal tile or card. Item configuration
+is stored in Heimdall's format. Passwords and API keys are kept on save, but only while the app's
+URL stays the same.
 
 ### Not supported
 
@@ -215,7 +217,7 @@ flowchart LR
         S --> H[Route handlers<br/>dash · items · tags · users · settings]
         H --> T[askama templates]
         H --> D[(SQLite<br/>Heimdall schema)]
-        H --> E[Enhanced apps<br/>Tautulli · Speedtest · NPM · Portainer]
+        H --> E[Enhanced apps<br/>Tautulli · Speedtest · NPM · Portainer · rdockr]
         H --> U[ruptime client<br/>30 s cache]
     end
     D --- V[/config volume/]
@@ -246,12 +248,12 @@ src/
   launcher.rs, uptime.rs launcher JSON island, ruptime client
   uploads.rs          form parsing, image sniffing, SSRF-guarded fetch
 templates/            askama ports of Heimdall's Blade views
-assets/public/        Heimdall's compiled frontend (vendored) and launcher/ (rdash's own)
+assets/public/        Heimdall's compiled frontend (vendored), launcher/ and app icons (rdash's own)
 assets/lang/          Heimdall's translations as JSON
 tests/                integration tests against a temp config dir (synthetic data only)
 compat/               HTTP cases recorded from the original Heimdall container
-scripts/              compat record/replay, Heimdall frontend import
-docs/                 PLAN.md (ADRs), README assets and screenshots
+scripts/              compat record/replay, Heimdall frontend import, app icon rendering
+docs/                 PLAN.md (ADRs), logo, README assets and screenshots
 ```
 
 ## Development workflow

@@ -23,10 +23,21 @@
   h('h1', null, line, document.title || 'Dashboard');
   var online = h('span', 'rdl-pill ok', line), sum = h('span', 'rdl-pill', line);
   // Heimdall's homepage search moves into the head, on the right.
-  var search = document.querySelector('.searchform');
-  if (search) head.appendChild(search);
+  // With homepage search off in the settings there is no form: the launcher then
+  // brings its own box, which only filters the apps.
+  var search = document.querySelector('.searchform'), own = !search;
+  if (own) {
+    search = h('div', 'searchform');
+    var box = h('div', 'input-container', search);
+    box.id = 'search-container';
+    var prov = h('input', null, box);
+    prov.type = 'hidden'; prov.name = 'provider'; prov.value = 'tiles';
+    var q = h('input', 'homesearch', box);
+    q.type = 'text'; q.name = 'q'; q.setAttribute('aria-label', 'Search apps');
+  }
+  head.appendChild(search);
   var field = document.querySelector('#search-container input[name=q]');
-  if (field) field.placeholder = 'Search apps or the web\u2026';
+  if (field) field.placeholder = own ? 'Search apps\u2026' : 'Search apps or the web\u2026';
   var cols = h('div', 'rdl-cols', root);
   data.cats.forEach(function (name, i) {
     var list = apps.filter(function (a) { return a.cat === i; });
@@ -55,10 +66,9 @@
     // Only what needs a look gets a word on the tile; the rest is in the tooltip.
     c.flag.textContent = s && s.status !== 'up' ? (NAMES[s.status] || s.status) : '';
     if (s) {
-      var pct = Math.floor(s.uptime * 1000) / 10;
+      var pct = Math.floor(s.uptime * 1000 + 1e-9) / 10;
       c.link.title = a.title + ', ' + (NAMES[s.status] || s.status) + ', ' + pct + '% over 24h' + (s.ping != null ? ', ' + Math.round(s.ping) + ' ms' : '') + ' (ruptime: ' + s.monitor + ')';
     } else c.link.title = a.title;
-    if (live[a.id] != null) c.live.innerHTML = live[a.id];
   }
   function summary() {
     var n = { up: 0, down: 0, maintenance: 0, other: 0, none: 0 }, total = 0, seen = 0;
@@ -80,7 +90,7 @@
       if (k) sum.appendChild(document.createTextNode(' \u2022 '));
       h('span', p[1], sum, p[0]);
     });
-    online.textContent = seen ? Math.floor(total / seen * 10000) / 100 + '% Online' : '';
+    online.textContent = seen ? Math.floor(total / seen * 10000 + 1e-9) / 100 + '% Online' : '';
   }
   function tick() {
     var d = new Date();
@@ -98,12 +108,20 @@
       .then(function (map) { if (!map || nr <= shown) return; shown = nr; status = map; apps.forEach(detail); summary(); })
       .catch(function () {});
   }
+  var statSeq = {}, statShown = {};
   function stats() {
     apps.forEach(function (a) {
       if (!a.live) return;
+      var nr = statSeq[a.id] = (statSeq[a.id] || 0) + 1;
       fetch('/get_stats/' + a.id, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) { if (j && j.html != null) { live[a.id] = j.html; detail(a); } })
+        .then(function (j) {
+          if (!j || j.html == null || nr <= (statShown[a.id] || 0)) return;
+          statShown[a.id] = nr;
+          if (live[a.id] === j.html) return;
+          live[a.id] = j.html;
+          if (tiles[a.id]) tiles[a.id].live.innerHTML = j.html;
+        })
         .catch(function () {});
     });
   }
@@ -121,6 +139,12 @@
     document.addEventListener(ev, function (e) {
       if (e.target.closest && e.target.closest('#search-container')) filter();
     });
+  });
+  // Enter in the launcher's own box opens the first app that matches.
+  if (own) field.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || field.value === '') return;
+    var hit = apps.filter(function (a) { return tiles[a.id] && !tiles[a.id].link.classList.contains('rdl-off'); })[0];
+    if (hit) tiles[hit.id].link.click();
   });
   tick();
   summary();

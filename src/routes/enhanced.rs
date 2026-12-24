@@ -95,6 +95,15 @@ async fn get_stats(
     })
 }
 
+/// Matches an item to an enhanced app by `appid`, falling back to `class` when `appid` is null
+/// (as Heimdall rows created before `appid` was added do, matching `items::form_page`).
+fn item_matches_app(item: &Item, app: &dyn enhanced::EnhancedApp) -> bool {
+    match item.appid.as_deref() {
+        Some(id) => id == app.appid(),
+        None => item.class.as_deref() == Some(applist::class_of(app.name()).as_str()),
+    }
+}
+
 /// `testConfig`: posts `data[...]` (config items, `url`, `type` = appid, `id`); answers
 /// with the app's test message as text.
 async fn test_config(
@@ -125,6 +134,7 @@ async fn test_config(
     if !missing.is_empty()
         && let Ok(id) = get("id").parse::<i64>()
         && let Some(item) = items::find(&state.db, user.id, id).await?
+        && item_matches_app(&item, app)
     {
         let stored = enhanced::item_config(&item);
         if stored.get("url").map(php_string) == Some(get("url")) {
@@ -152,10 +162,8 @@ async fn test_config(
 
 /// `{app, item_id}` from a urlencoded (item form) or JSON (import) body.
 fn appload_input(headers: &HeaderMap, body: &[u8]) -> (Option<String>, Option<String>) {
-    let json_body = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("json"));
+    let mt = crate::uploads::media_type(headers);
+    let json_body = mt == "application/json" || mt.ends_with("+json");
     let map: Map<String, Value> = if json_body {
         serde_json::from_slice(body).unwrap_or_default()
     } else {
@@ -211,12 +219,14 @@ async fn appload(
         )
             .into_response());
     };
-    // Application::getApp: make sure the icon is in place locally.
-    if let Some(icon) = &app.icon
-        && !icon.contains("://")
-    {
+    // Application::getApp: make sure the icon is in place locally (list apps or built-ins).
+    if let Some(icon) = &app.icon {
         let www = state.config.www_dir();
-        applist::download_icon(&state.http, &www, applist::APPSOURCE, icon).await;
+        if app.sha.is_some() && !icon.contains("://") {
+            applist::download_icon(&state.http, &www, applist::APPSOURCE, icon).await;
+        } else if app.sha.is_none() {
+            applist::ensure_builtin_icon(&www, icon).await;
+        }
     }
 
     let mut out = match serde_json::to_value(&app)? {
@@ -225,7 +235,9 @@ async fn appload(
     };
     if let Some(native) = enhanced::find(&app.appid) {
         let item = match item_id.and_then(|i| i.parse::<i64>().ok()) {
-            Some(id) => items::find(&state.db, user.id, id).await?,
+            Some(id) => items::find(&state.db, user.id, id)
+                .await?
+                .filter(|i| item_matches_app(i, native)),
             None => first_item_with_appid(&state, user.id, &app.appid).await?,
         };
         out.insert("custom".into(), json!(format!("{}.config", native.name())));

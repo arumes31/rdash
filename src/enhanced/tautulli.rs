@@ -9,7 +9,14 @@ pub struct Tautulli;
 
 impl Tautulli {
     fn url(up: &Upstream, cmd: &str) -> String {
-        up.url(&format!("api/v2?apikey={}&cmd={cmd}", up.get("apikey")))
+        let base = up.url("api/v2");
+        match reqwest::Url::parse_with_params(
+            &base,
+            [("apikey", up.get("apikey")), ("cmd", cmd.to_string())],
+        ) {
+            Ok(u) => u.into(),
+            Err(_) => base,
+        }
     }
 }
 

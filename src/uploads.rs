@@ -66,17 +66,86 @@ impl Input {
 /// Top-level fields Laravel's TrimStrings leaves alone.
 const UNTRIMMED: &[&str] = &["password", "password_confirmation", "current_password"];
 
+/// Lowercased media type from `Content-Type` (without parameters such as `; charset=...`).
+pub fn media_type(headers: &HeaderMap) -> String {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| ct.split(';').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Reads only `_method` and `_token` for session middleware, skipping multipart file payloads.
+pub async fn read_form_controls(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> (Option<String>, Option<String>) {
+    let ct_raw = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mt = media_type(headers);
+    let mut method = None;
+    let mut token = None;
+    let mut record = |k: &str, v: String| {
+        let t = v.trim();
+        let val = (!t.is_empty()).then(|| t.to_string());
+        match k {
+            "_method" => method = val,
+            "_token" => token = val,
+            _ => {}
+        }
+    };
+    if mt == "application/json" {
+        if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
+            for k in ["_method", "_token"] {
+                if let Some(v) = m.get(k).and_then(Value::as_str) {
+                    record(k, v.to_string());
+                }
+            }
+        }
+    } else if mt == "multipart/form-data" {
+        if let Ok(boundary) = multer::parse_boundary(ct_raw) {
+            let mut mp = multer::Multipart::with_reader(body, boundary);
+            while let Ok(Some(field)) = mp.next_field().await {
+                if field.file_name().is_some() {
+                    continue;
+                }
+                let name = field.name().unwrap_or("").to_string();
+                if matches!(name.as_str(), "_method" | "_token")
+                    && let Ok(text) = field.text().await
+                {
+                    record(&name, text);
+                }
+            }
+        }
+    } else {
+        for (k, v) in
+            serde_urlencoded::from_bytes::<Vec<(String, String)>>(body).unwrap_or_default()
+        {
+            if matches!(k.as_str(), "_method" | "_token") {
+                record(&k, v);
+            }
+        }
+    }
+    (method, token)
+}
+
 pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
     let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let mt = media_type(headers);
     let mut input = Input::default();
-    if ct.starts_with("application/json") {
+    if mt == "application/json" {
         if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
             input.map = m;
         }
-    } else if let Ok(boundary) = multer::parse_boundary(ct) {
+    } else if mt == "multipart/form-data"
+        && let Ok(boundary) = multer::parse_boundary(ct)
+    {
         let mut mp = multer::Multipart::with_reader(body, boundary);
         while let Ok(Some(field)) = mp.next_field().await {
             let name = field.name().unwrap_or("").to_string();
@@ -234,7 +303,13 @@ fn is_svg(data: &[u8]) -> bool {
     let has_svg = lower.contains("<svg");
     let active = lower.contains("<script")
         || lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || lower.contains("data:text/html")
+        || lower.contains("<!entity")
         || lower.contains("<foreignobject")
+        || lower.contains("<iframe")
+        || lower.contains("<object")
+        || lower.contains("<embed")
         || has_event_handler(&lower);
     starts_ok && has_svg && !active
 }
@@ -290,34 +365,38 @@ pub async fn remove_stored(config: &Config, rel: &str) {
 
 /// An edit form posts the icon it was opened with. When that file is gone (an older copy of the
 /// form, saved again after the icon was replaced), the item keeps the icon it has now: otherwise it
-/// would point at the missing file and the save would remove the current one.
-pub fn keep_icon_if_missing(
+/// would point at the missing file and the save would remove the current one. On create (no
+/// `existing`), only an existing plain `icons/<name>` file is accepted.
+pub async fn keep_icon_if_missing(
     config: &Config,
     icon: &mut Option<String>,
     existing: Option<&crate::db::items::Item>,
 ) {
-    let Some(stored) = existing.map(|i| &i.icon) else {
-        return;
-    };
+    let stored = existing.and_then(|i| i.icon.as_deref());
     // Only a plain `icons/<name>` is looked up: a posted path never probes other files.
-    let on_disk = |key: &str| {
-        let key = key.replace("supportedapps", "icons");
-        matches!(key.split_once('/'), Some(("icons", name))
-            if !name.contains(['/', '\\']) && name != ".." && name != ".")
-            && config.www_dir().join(key).is_file()
-    };
+    let mut keep = true;
     if let Some(posted) = icon.as_deref()
-        && Some(posted) != stored.as_deref()
-        && !on_disk(posted)
+        && Some(posted) != stored
     {
-        *icon = stored.clone();
+        let key = posted.replace("supportedapps", "icons");
+        let plain = matches!(key.split_once('/'), Some(("icons", name))
+            if !name.is_empty() && !name.contains(['/', '\\']) && name != ".." && name != ".");
+        keep = plain
+            && tokio::fs::metadata(config.www_dir().join(key))
+                .await
+                .is_ok_and(|m| m.is_file());
+    }
+    if !keep {
+        *icon = stored.map(str::to_string);
     }
 }
 
 /// Removes an upload that a save just replaced, unless something still references it. Call it
 /// after the new value is stored; a failure is only logged, the save itself has worked.
 pub async fn remove_replaced(state: &crate::state::AppState, old: Option<&str>, new: Option<&str>) {
-    let Some(old) = old.filter(|o| !o.is_empty() && Some(*o) != new) else {
+    let Some(old) = old.filter(|o| {
+        !o.is_empty() && Some(*o) != new && !crate::enhanced::applist::is_builtin_icon(o)
+    }) else {
         return;
     };
     match crate::db::upload_in_use(&state.db, old).await {
@@ -351,7 +430,10 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 || v4.is_multicast()
                 || o[0] == 0
                 || o[0] >= 240
-                || (o[0] == 100 && (o[1] & 0xc0) == 64))
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18))
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -377,14 +459,24 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
-                || s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0)
+                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0010)
+                || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0020))
         }
     }
 }
 
-/// Checks scheme and host and resolves it; returns the address to pin (None when
-/// internal requests are allowed).
-async fn assert_allowed(url: &Url) -> Result<Option<SocketAddr>, Blocked> {
+enum Pin {
+    Internal,
+    Literal,
+    Resolved(Vec<SocketAddr>),
+}
+
+/// Checks scheme and host and resolves it; returns the validated addresses to pin.
+async fn assert_allowed(url: &Url) -> Result<Pin, Blocked> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(Blocked("Only http and https URLs can be fetched."));
     }
@@ -395,15 +487,19 @@ async fn assert_allowed(url: &Url) -> Result<Option<SocketAddr>, Blocked> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = url.port_or_known_default().unwrap_or(80);
     if allow_internal() {
-        return Ok(None);
+        return Ok(Pin::Internal);
     }
-    let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
-        Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => tokio::net::lookup_host((host, port))
-            .await
-            .map(Iterator::collect)
-            .unwrap_or_default(),
-    };
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            tracing::warn!(host, "blocked access to a private or reserved address");
+            return Err(Blocked("Access to private or reserved IPs is not allowed."));
+        }
+        return Ok(Pin::Literal);
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map(Iterator::collect)
+        .unwrap_or_default();
     if addrs.is_empty() {
         return Err(Blocked("Host could not be resolved."));
     }
@@ -411,7 +507,7 @@ async fn assert_allowed(url: &Url) -> Result<Option<SocketAddr>, Blocked> {
         tracing::warn!(host, "blocked access to a private or reserved address");
         return Err(Blocked("Access to private or reserved IPs is not allowed."));
     }
-    Ok(Some(addrs[0]))
+    Ok(Pin::Resolved(addrs))
 }
 
 /// A fetched response: status and (size-capped) body.
@@ -429,15 +525,18 @@ pub async fn safe_fetch(url: &str, max_body: usize) -> Result<Option<Fetched>, B
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
-            // Certificates are verified (Heimdall skips this): only public hosts are fetched here,
-            // unless ALLOW_INTERNAL_REQUESTS, where self-signed LAN certificates are accepted.
-            .timeout(Duration::from_secs(15))
-            .tls_danger_accept_invalid_certs(allow_internal());
-        if let (Some(addr), Some(host)) = (pin, current.host_str()) {
-            // A proxy would resolve the host itself and bypass the checked address, so
-            // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY.
-            builder = builder.resolve(host, addr).no_proxy();
-        }
+            .timeout(Duration::from_secs(15));
+        // A proxy would resolve the host itself and bypass the checked address, so
+        // guarded fetches go direct; ALLOW_INTERNAL_REQUESTS=true keeps HTTP(S)_PROXY
+        // and accepts self-signed LAN certificates.
+        builder = match pin {
+            Pin::Internal => builder.tls_danger_accept_invalid_certs(true),
+            Pin::Literal => builder.no_proxy(),
+            Pin::Resolved(addrs) => match current.host_str() {
+                Some(host) => builder.resolve_to_addrs(host, &addrs).no_proxy(),
+                None => builder.no_proxy(),
+            },
+        };
         let Ok(client) = builder.build() else {
             return Ok(None);
         };
@@ -546,6 +645,32 @@ mod tests {
     }
 
     #[test]
+    fn media_type_and_form_controls() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            "APPLICATION/JSON; charset=UTF-8".parse().unwrap(),
+        );
+        assert_eq!(media_type(&h), "application/json");
+    }
+
+    #[tokio::test]
+    async fn form_controls_skip_multipart_files() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            "MULTIPART/FORM-DATA; boundary=B".parse().unwrap(),
+        );
+        let body = b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\nnot-parsed\r\n\
+                     --B\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\npatch\r\n\
+                     --B\r\nContent-Disposition: form-data; name=\"_token\"\r\n\r\nabc123\r\n--B--\r\n";
+        assert_eq!(
+            read_form_controls(&h, body).await,
+            (Some("patch".into()), Some("abc123".into()))
+        );
+    }
+
+    #[test]
     fn sniffs_images_by_content() {
         assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\n....", false), Some("png"));
         assert_eq!(sniff_image(b"\xff\xd8\xff\xe0", false), Some("jpg"));
@@ -557,20 +682,29 @@ mod tests {
         let svg = b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
         assert_eq!(sniff_image(svg, true), Some("svg"));
         assert_eq!(sniff_image(svg, false), None);
-        assert_eq!(
-            sniff_image(b"<svg><script>alert(1)</script></svg>", true),
-            None
-        );
-        assert_eq!(sniff_image(b"<svg onload =\"x()\"></svg>", true), None);
-        assert_eq!(sniff_image(b"<svg/onload=x()></svg>", true), None);
-        assert_eq!(sniff_image(b"<svg x=\"\"onload=x()></svg>", true), None);
+        for bad in [
+            &b"<svg><script>alert(1)</script></svg>"[..],
+            b"<svg onload =\"x()\"></svg>",
+            b"<svg/onload=x()></svg>",
+            b"<svg x=\"\"onload=x()></svg>",
+            b"<svg><a href=\"javascript:x\"/></svg>",
+            b"<svg><a href=\"vbscript:x\"/></svg>",
+            b"<svg><a href=\"data:text/html,x\"/></svg>",
+            b"<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg/>",
+            b"<svg><iframe src=\"x\"/></svg>",
+            b"<svg><object data=\"x\"/></svg>",
+            b"<svg><embed src=\"x\"/></svg>",
+        ] {
+            assert_eq!(
+                sniff_image(bad, true),
+                None,
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
         assert_eq!(
             sniff_image(b"<svg><text>on=1</text></svg>", true),
             Some("svg")
-        );
-        assert_eq!(
-            sniff_image(b"<svg><a href=\"javascript:x\"/></svg>", true),
-            None
         );
     }
 
@@ -584,9 +718,17 @@ mod tests {
             "169.254.169.254",
             "0.0.0.0",
             "100.64.0.1",
+            "192.0.0.1",
+            "192.88.99.1",
+            "198.18.0.1",
             "::1",
+            "100::1",
             "fd00::1",
             "fe80::1",
+            "fec0::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
             "::ffff:127.0.0.1",
             "64:ff9b::10.0.0.1",
             "64:ff9b::7f00:1",

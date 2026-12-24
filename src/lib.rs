@@ -60,6 +60,8 @@ pub async fn build_state_with(config: Config) -> anyhow::Result<AppState> {
         limiter: Default::default(),
         apps: Default::default(),
         revoked: Arc::new(revoked),
+        search_providers: Default::default(),
+        uptime: Default::default(),
     })
 }
 
@@ -140,12 +142,14 @@ pub async fn secure_fresh_admin(
     // The file is written first (a password nobody can read must never reach the database) and
     // goes live only if this start set the password: two starts at once cannot leave a file that
     // does not match.
-    let tmp = state
-        .config
-        .config_dir
-        .join(format!("initial-admin-password.{}", auth::random_token()));
-    if matches!(setup, AdminSetup::File(_)) {
-        write_private(&tmp, format!("{password}\n").as_bytes())
+    let tmp = matches!(setup, AdminSetup::File(_)).then(|| {
+        state
+            .config
+            .config_dir
+            .join(format!("initial-admin-password.{}", auth::random_token()))
+    });
+    if let Some(tmp) = &tmp {
+        write_private(tmp, format!("{password}\n").as_bytes())
             .with_context(|| format!("writing {}", tmp.display()))?;
     }
     let set = sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
@@ -155,16 +159,20 @@ pub async fn secure_fresh_admin(
     let set = match set {
         Ok(r) => r.rows_affected() == 1,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            if let Some(tmp) = &tmp {
+                let _ = std::fs::remove_file(tmp);
+            }
             return Err(e.into());
         }
     };
     if !set {
-        let _ = std::fs::remove_file(&tmp);
+        if let Some(tmp) = &tmp {
+            let _ = std::fs::remove_file(tmp);
+        }
         return Ok(AdminSetup::InUse);
     }
-    if let AdminSetup::File(path) = &setup
-        && let Err(e) = std::fs::rename(&tmp, path)
+    if let (AdminSetup::File(path), Some(tmp)) = (&setup, &tmp)
+        && let Err(e) = std::fs::rename(tmp, path)
     {
         // Unpublished, the password is lost: undo it (only if still ours), so the next start retries.
         // The temp file goes only once the undo worked; until then it is the password's only copy.
@@ -175,7 +183,7 @@ pub async fn secure_fresh_admin(
         let err = anyhow::Error::new(e).context(format!("writing {}", path.display()));
         return Err(match undo {
             Ok(_) => {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::remove_file(tmp);
                 err
             }
             Err(u) => err.context(format!(
@@ -204,16 +212,43 @@ fn load_or_create_key(path: &Path) -> anyhow::Result<Key> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Written aside, then renamed: a failed write never leaves a truncated key behind.
-    let tmp = path.with_extension("key.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    write_private(&tmp, key.master())
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .inspect_err(|_| {
+    // Written aside, then linked atomically: a concurrent start never overwrites another's key.
+    let tmp = path.with_extension(format!("key.{}.tmp", auth::random_token()));
+    let created = write_private(&tmp, key.master()).and_then(|()| {
+        #[cfg(unix)]
+        {
+            match std::fs::hard_link(&tmp, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Ok(true)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Ok(false)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                    std::fs::rename(&tmp, path).map(|()| true)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::rename(&tmp, path).map(|()| true)
+        }
+    });
+    match created {
+        Ok(true) => Ok(key),
+        Ok(false) => {
+            let bytes =
+                std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            Key::try_from(bytes.as_slice()).context("rdash.key is invalid; delete it to regenerate")
+        }
+        Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-        })
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(key)
+            Err(e).with_context(|| format!("writing {}", path.display()))
+        }
+    }
 }
 
 #[cfg(unix)]

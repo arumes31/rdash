@@ -216,12 +216,39 @@ pub async fn categories(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<(It
         scope!(),
         by_order!()
     );
-    let mut out = Vec::new();
-    for cat in fetch(pool, SQL, user_id).await? {
-        let children = children(pool, user_id, cat.id, true).await?;
-        out.push((cat, children));
+    let cats = fetch(pool, SQL, user_id).await?;
+    if cats.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    #[derive(FromRow)]
+    struct CatChild {
+        tag_id: i64,
+        #[sqlx(flatten)]
+        item: Item,
+    }
+    // Two queries total instead of one per category; DISTINCT deduplicates duplicate pivots.
+    const CHILDREN: &str = concat!(
+        "SELECT DISTINCT it.tag_id, i.* FROM item_tag it JOIN items i ON i.id = it.item_id \
+         WHERE i.pinned = 1 AND ",
+        scope!(),
+        " AND it.tag_id IN (SELECT id FROM items WHERE pinned = 1 AND deleted_at IS NULL AND (user_id = ?1 OR user_id = 0))",
+        by_order!()
+    );
+    let rows: Vec<CatChild> = sqlx::query_as(CHILDREN)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
+    let mut by_cat: HashMap<i64, Vec<Item>> = HashMap::new();
+    for row in rows {
+        by_cat.entry(row.tag_id).or_default().push(row.item);
+    }
+    Ok(cats
+        .into_iter()
+        .map(|cat| {
+            let children = by_cat.remove(&cat.id).unwrap_or_default();
+            (cat, children)
+        })
+        .collect())
 }
 
 /// Items tagged with `tag_id`, by order.
@@ -265,8 +292,12 @@ pub async fn tags_by_item(
     user_id: i64,
 ) -> sqlx::Result<HashMap<i64, Vec<ItemTag>>> {
     let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(
-        "SELECT DISTINCT it.item_id, i.id, i.url, i.title FROM item_tag it JOIN items i ON i.id = it.tag_id \
-         WHERE i.deleted_at IS NULL AND (i.user_id = ?1 OR i.user_id = 0) ORDER BY it.item_id, i.id",
+        "SELECT DISTINCT it.item_id, i.id, i.url, i.title FROM item_tag it \
+         JOIN items x ON x.id = it.item_id \
+         JOIN items i ON i.id = it.tag_id \
+         WHERE x.deleted_at IS NULL AND (x.user_id = ?1 OR x.user_id = 0) \
+         AND i.deleted_at IS NULL AND (i.user_id = ?1 OR i.user_id = 0) \
+         ORDER BY it.item_id, i.id",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -481,6 +512,25 @@ pub async fn set_order<'e>(
     Ok(())
 }
 
+/// Updates `order` only when the item is live, visible to `user_id`, and not the home tag.
+pub async fn set_order_scoped<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    user_id: i64,
+    id: i64,
+    order: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE items SET \"order\" = ?, updated_at = datetime('now') \
+         WHERE id = ? AND id != 0 AND deleted_at IS NULL AND (user_id = ? OR user_id = 0)",
+    )
+    .bind(order)
+    .bind(id)
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub async fn soft_delete(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE items SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
@@ -539,19 +589,9 @@ pub async fn set_tags(
     Ok(())
 }
 
-/// `Item::where('type', 1)->pinned()->orderBy('order')` (pintoggle on the home tag).
-pub async fn pinned_tags(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Item>> {
-    const SQL: &str = concat!(
-        "SELECT i.* FROM items i WHERE i.type = 1 AND i.pinned = 1 AND ",
-        scope!(),
-        by_order!()
-    );
-    fetch(pool, SQL, user_id).await
-}
-
 /// First tag with this exact title (ItemRestController::resolveTags).
-pub async fn find_tag_by_title(
-    pool: &SqlitePool,
+pub async fn find_tag_by_title<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
     user_id: i64,
     title: &str,
 ) -> sqlx::Result<Option<Item>> {
@@ -562,14 +602,16 @@ pub async fn find_tag_by_title(
     ))
     .bind(user_id)
     .bind(title)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 
-/// `children()->attach($item)`: adds one item_tag row.
+/// `children()->attach($item)`: adds one item_tag row if the pair is not already attached.
 pub async fn attach(pool: &SqlitePool, tag_id: i64, item_id: i64) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO item_tag (item_id, tag_id, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+        "INSERT INTO item_tag (item_id, tag_id, created_at, updated_at) \
+         SELECT ?1, ?2, datetime('now'), datetime('now') \
+         WHERE NOT EXISTS (SELECT 1 FROM item_tag WHERE item_id = ?1 AND tag_id = ?2)",
     )
     .bind(item_id)
     .bind(tag_id)

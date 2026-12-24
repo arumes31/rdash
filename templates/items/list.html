@@ -13,7 +13,7 @@
                 </div>
                 <div class="module-actions">
                     <a href="/check_app_list" class="button"><i class="fa fa-cloud-download"></i><span>{{ page.t("app.buttons.downloadapps") }}</span></a>
-                    <a href="/items/create" title="" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
+                    <a href="/items/create" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
                     <a href="/" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
                 </div>
             </header>
@@ -38,7 +38,7 @@
                                 <td class="text-center"><a href="/items/{{ app.id }}/edit" title="{{ page.t("app.settings.edit") }} {{ app.title }}"><i class="fas fa-edit"></i></a></td>
                                 <td class="text-center">
                                         <form method="POST" action="/items/{{ app.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
-                                        <button class="link" type="submit"><i class="fa fa-trash-alt"></i></button>
+                                        <button class="link" type="submit" title="{{ page.t("app.delete") }}"><i class="fa fa-trash-alt"></i></button>
                                         </form>
                                 </td>
                             </tr>

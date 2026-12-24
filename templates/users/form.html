@@ -11,7 +11,7 @@
         <header>
             <div class="section-title">{{ page.t("app.user.add_user") }}</div>
             <div class="module-actions">
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/users" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </header>
@@ -40,7 +40,7 @@
                     {%- endif %}
                     </div>
                     <div class="upload-btn-wrapper">
-                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <button type="button" class="btn">{{ page.t("app.buttons.upload") }} </button>
                         <input type="file" id="upload" name="file" />
                     </div>
                 </div>
@@ -82,7 +82,7 @@
         <footer>
             <div class="section-title">&nbsp;</div>
             <div class="module-actions">
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/users" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </footer>
