@@ -86,6 +86,7 @@ fn login_client(insecure: bool) -> reqwest::Client {
     slot.get_or_init(|| {
         let mut b = reqwest::Client::builder()
             .user_agent(concat!("rdash/", env!("CARGO_PKG_VERSION")))
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none());
         if insecure {
             b = b.tls_danger_accept_invalid_certs(true);
@@ -106,7 +107,7 @@ impl Rdockr {
             .json(&json!({"username": up.get("username"), "password": up.get("password")}))
             .build()
             .map_err(|_| "Could not connect to rdockr")?;
-        if !matches!(req.url().scheme(), "http" | "https") {
+        if !up.permits(req.url()) {
             return Err("Could not connect to rdockr");
         }
         let res = client

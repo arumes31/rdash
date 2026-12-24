@@ -87,7 +87,7 @@ async fn dash(
             &pinned,
             tiles.as_ref().expect("tiles loaded for pinned apps"),
             &tags,
-            page.open_to_visitor,
+            crate::auth::is_signed_in_as(&user, &session),
         ))
     };
     let sortable = SortableTemplate {

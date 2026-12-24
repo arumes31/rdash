@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 use super::items::{
-    ListRow, delete_item, fill, find_editable, flash, input_of, invalid, restore_item, row,
-    str_slug, validate_file, validate_title,
+    ListRow, delete_item, fill, find_editable, flash, input_of, invalid, may_write_item,
+    restore_item, row, str_slug, validate_file, validate_title,
 };
 use crate::auth::{AllowPublic, RequireUser, Session};
 use crate::db::items::{self, Item, ItemInput};
@@ -117,7 +117,7 @@ async fn edit(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    let Some(tag) = find_editable(&state, user.id, id, items::TYPE_TAG).await? else {
+    let Some(tag) = find_editable(&state, &user, &session, id, items::TYPE_TAG).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let page = Page::load(&state, &session, &user, "tags.edit").await?;
@@ -195,7 +195,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(tag) = find_editable(&state, user.id, id, items::TYPE_TAG).await? else {
+    let Some(tag) = find_editable(&state, &user, &session, id, items::TYPE_TAG).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     match tag_input(&state, &headers, &body, input_of(&tag), Some(&tag)).await? {
@@ -203,11 +203,15 @@ async fn update(
         Ok((mut it, new_icon)) => {
             // A posted `type` must not turn the tag into an app (its pivots point at it).
             it.item_type = items::TYPE_TAG;
-            if let Err(e) = items::update(&state.db, tag.id, &it).await {
+            let updated = items::update(&state.db, tag.id, &it).await;
+            if !matches!(updated, Ok(true)) {
                 if let Some(path) = new_icon.as_deref() {
                     uploads::remove_stored(&state.config, path).await;
                 }
-                return Err(e.into());
+                return match updated {
+                    Err(e) => Err(e.into()),
+                    _ => Ok(StatusCode::NOT_FOUND.into_response()),
+                };
             }
             uploads::remove_replaced(&state, tag.icon.as_deref(), it.icon.as_deref()).await;
             flash(&state, &session, "app.alert.success.tag_updated").await?;
@@ -227,7 +231,7 @@ async fn destroy(
     delete_item(
         &state,
         &session,
-        user.id,
+        &user,
         id,
         items::TYPE_TAG,
         &headers,
@@ -243,13 +247,14 @@ async fn restore(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    restore_item(&state, &session, user.id, id, items::TYPE_TAG, "/tags").await
+    restore_item(&state, &session, &user, id, items::TYPE_TAG, "/tags").await
 }
 
 /// `/tag/add/{tag}/{item}`: tags an app (not a tag); answers 1 or 0.
 async fn add(
     State(state): State<AppState>,
     RequireUser(user): RequireUser,
+    session: Session,
     Path((tag, item)): Path<(i64, i64)>,
 ) -> Result<&'static str, AppError> {
     let tag = items::find(&state.db, user.id, tag).await?;
@@ -257,8 +262,9 @@ async fn add(
     if let (Some(tag), Some(item)) = (tag, item)
         && tag.is_tag()
         && item.item_type == items::TYPE_ITEM
+        && may_write_item(&item, &user, &session)
+        && items::attach(&state.db, tag.id, &item).await?
     {
-        items::attach(&state.db, tag.id, item.id).await?;
         return Ok("1");
     }
     Ok("0")

@@ -442,6 +442,26 @@ async fn untouched_admin_gets_a_password_in_a_private_file() {
     );
     let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
     assert!(!user.has_password());
+    sqlx::query("UPDATE users SET autologin = 'old-link' WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let recovery = format!("recovery-{:x}", rand::random::<u64>());
+    assert_eq!(
+        rdash::secure_fresh_admin(&state, Some(recovery.clone()))
+            .await
+            .unwrap(),
+        AdminSetup::FromEnv
+    );
+    let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
+    assert!(user.verify_password(&recovery));
+    assert!(user.autologin.is_none());
+    assert_eq!(
+        rdash::secure_fresh_admin(&state, Some("not-a-reset".into()))
+            .await
+            .unwrap(),
+        AdminSetup::InUse
+    );
 
     // When the file cannot be published (a directory in its place), the password is undone, so a
     // later start publishes one instead of leaving nobody able to log in.

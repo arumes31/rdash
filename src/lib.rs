@@ -111,8 +111,9 @@ pub enum AdminSetup {
 /// An untouched database (only the seeded `admin`, still without a password, and no items) gets an
 /// admin password, so nobody who reaches a new instance can manage it. Checked on every start, so an
 /// empty database file or a start that died after creating the schema is covered too.
-/// `RDASH_ADMIN_PASSWORD` sets it; otherwise a random one goes to `<config>/initial-admin-password`
-/// (owner-only), never to the log.
+/// `RDASH_ADMIN_PASSWORD` can also secure an imported passwordless admin; it never
+/// changes an existing password. Otherwise only an untouched admin gets an
+/// owner-only random password file, never printed in the log.
 pub async fn secure_fresh_admin(
     state: &AppState,
     password: Option<String>,
@@ -124,10 +125,16 @@ pub async fn secure_fresh_admin(
     )
     .fetch_one(&state.db)
     .await?;
-    if !untouched {
+    let supplied = password.filter(|p| !p.is_empty());
+    let lacks_password: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = 1 AND COALESCE(password, '') = '')",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    if !(untouched || lacks_password && supplied.is_some()) {
         return Ok(AdminSetup::InUse);
     }
-    let (password, setup) = match password.filter(|p| !p.is_empty()) {
+    let (password, setup) = match supplied {
         Some(p) => (p, AdminSetup::FromEnv),
         None => (
             auth::random_token()[..24].to_string(),
@@ -152,7 +159,7 @@ pub async fn secure_fresh_admin(
         write_private(tmp, format!("{password}\n").as_bytes())
             .with_context(|| format!("writing {}", tmp.display()))?;
     }
-    let set = sqlx::query("UPDATE users SET password = ? WHERE id = 1 AND password IS NULL")
+    let set = sqlx::query("UPDATE users SET password = ?, autologin = NULL WHERE id = 1 AND COALESCE(password, '') = ''")
         .bind(&hash)
         .execute(&state.db)
         .await;

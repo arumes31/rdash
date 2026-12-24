@@ -23,12 +23,19 @@ struct App {
     router: Router,
     db: SqlitePool,
     state: rdash::state::AppState,
+    cookie: Option<String>,
 }
 
 impl App {
     async fn new() -> App {
+        Self::with_origins(&[]).await
+    }
+
+    async fn with_origins(origins: &[&str]) -> App {
         let dir = TempDir::new().unwrap();
-        let state = rdash::build_state(dir.path()).await.unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.integration_origins = origins.iter().map(|u| u.parse().unwrap()).collect();
+        let state = rdash::build_state_with(config).await.unwrap();
         let router = rdash::router(state.clone());
         let db = SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -41,10 +48,63 @@ impl App {
             router,
             db,
             state,
+            cookie: None,
         }
     }
 
-    async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
+    async fn sign_in(&mut self) {
+        let password = format!("integration-{:x}", rand::random::<u64>());
+        sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+            .bind(rdash::db::users::hash_password(&password).unwrap())
+            .execute(&self.db)
+            .await
+            .unwrap();
+        let login = self
+            .router
+            .clone()
+            .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let bytes = login.into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
+        let csrf = &body[start..start + 40];
+        let login = self
+            .router
+            .clone()
+            .oneshot(
+                Request::post("/login")
+                    .header(header::COOKIE, cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("_token={csrf}&password={password}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.headers()[header::LOCATION], "/");
+        self.cookie = Some(
+            login.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string(),
+        );
+    }
+
+    async fn send(&self, mut req: Request<Body>) -> (StatusCode, String) {
+        if let Some(cookie) = &self.cookie {
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -198,9 +258,38 @@ async fn dead_url() -> String {
 }
 
 #[tokio::test]
-async fn get_stats_renders_each_app() {
-    let app = App::new().await;
+async fn server_requests_require_sign_in_and_an_approved_origin() {
     let up = mock().await;
+    let form = format!(
+        "data[url]={}&data[apikey]=synthetic-key&data[type]={TAUTULLI}",
+        enc(&up)
+    );
+    let mut app = App::with_origins(&[]).await;
+    assert_eq!(
+        app.post_form("/test_config", &form).await.0,
+        StatusCode::FOUND
+    );
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "1", "apikey": "synthetic-key"}),
+    )
+    .await;
+    assert_eq!(app.get("/get_stats/1").await.0, StatusCode::FOUND);
+    app.sign_in().await;
+    assert_eq!(
+        app.post_form("/test_config", &form).await.1,
+        "General error connecting with API"
+    );
+    assert_eq!(app.stats(1).await["html"], "");
+}
+
+#[tokio::test]
+async fn get_stats_renders_each_app() {
+    let up = mock().await;
+    let mut app = App::with_origins(&[&up]).await;
+    app.sign_in().await;
     app.item(
         1,
         TAUTULLI,
@@ -262,9 +351,10 @@ async fn get_stats_renders_each_app() {
 
 #[tokio::test]
 async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
-    let app = App::new().await;
     let up = mock().await;
     let dead = dead_url().await;
+    let mut app = App::with_origins(&[&up, &dead]).await;
+    app.sign_in().await;
     app.item(
         1,
         TAUTULLI,
@@ -299,9 +389,10 @@ async fn get_stats_is_inactive_for_unknown_disabled_and_failing() {
 
 #[tokio::test]
 async fn test_config_messages() {
-    let app = App::new().await;
     let up = mock().await;
     let dead = dead_url().await;
+    let mut app = App::with_origins(&[&up, &dead]).await;
+    app.sign_in().await;
     let post = |form: String| {
         let app = &app;
         async move { app.post_form("/test_config", &form).await }
@@ -679,19 +770,7 @@ async fn app_list_sync_fills_applications_and_icons() {
 
 #[tokio::test]
 async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
-    let app = App::new().await;
     let up = mock().await;
-    app.item(
-        1,
-        TAUTULLI,
-        &up,
-        json!({"enabled": "1", "apikey": "a&b+c#d"}),
-    )
-    .await;
-    let s = app.stats(1).await;
-    assert!(s["html"].as_str().unwrap().contains("<strong>3</strong>"));
-
-    // A 401/500 JSON reply must never be treated as success.
     let err_router = Router::new()
         .route(
             "/api/tokens",
@@ -718,6 +797,36 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let err_up = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, err_router).await.unwrap() });
+    let p_router = Router::new()
+        .route(
+            "/api/auth",
+            post(|| async { axum::Json(json!({"jwt": "ok"})) }),
+        )
+        .route(
+            "/api/endpoints",
+            get(|| async {
+                axum::Json(json!([
+                    {"Snapshots": []},
+                    {"Snapshots": [{"RunningContainerCount": 2, "StoppedContainerCount": 1}]}
+                ]))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p_up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, p_router).await.unwrap() });
+    let mut app = App::with_origins(&[&up, &err_up, &p_up]).await;
+    app.sign_in().await;
+    app.item(
+        1,
+        TAUTULLI,
+        &up,
+        json!({"enabled": "1", "apikey": "a&b+c#d"}),
+    )
+    .await;
+    let s = app.stats(1).await;
+    assert!(s["html"].as_str().unwrap().contains("<strong>3</strong>"));
+
+    // A 401/500 JSON reply must never be treated as success.
     app.item(
         2,
         NPM,
@@ -747,23 +856,6 @@ async fn tautulli_encodes_apikey_and_enhanced_apps_check_status() {
     }
 
     // Portainer rejects mixed endpoints when any endpoint lacks Snapshots rather than showing partial totals.
-    let p_router = Router::new()
-        .route(
-            "/api/auth",
-            post(|| async { axum::Json(json!({"jwt": "ok"})) }),
-        )
-        .route(
-            "/api/endpoints",
-            get(|| async {
-                axum::Json(json!([
-                    {"Snapshots": []},
-                    {"Snapshots": [{"RunningContainerCount": 2, "StoppedContainerCount": 1}]}
-                ]))
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let p_up = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, p_router).await.unwrap() });
     app.item(
         5,
         PORTAINER,
@@ -825,7 +917,6 @@ async fn rdockr_livestats_and_jwt_cache() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    let app = App::new().await;
     let logins = Arc::new(AtomicUsize::new(0));
     let mode = Arc::new(AtomicUsize::new(0));
     let reject_first_token = Arc::new(AtomicBool::new(false));
@@ -902,6 +993,8 @@ async fn rdockr_livestats_and_jwt_cache() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut app = App::with_origins(&[&up]).await;
+    app.sign_in().await;
 
     app.item(
         1,
@@ -969,7 +1062,6 @@ async fn rdockr_livestats_and_jwt_cache() {
 
 #[tokio::test]
 async fn rdockr_test_config_messages() {
-    let app = App::new().await;
     let dead = dead_url().await;
     let router = Router::new().route(
         "/api/auth",
@@ -992,6 +1084,34 @@ async fn rdockr_test_config_messages() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let leaked = Arc::new(AtomicBool::new(false));
+    let leaked_trap = leaked.clone();
+    let trap_router = Router::new().route(
+        "/trap",
+        post(move || {
+            leaked_trap.store(true, Ordering::SeqCst);
+            async { (StatusCode::OK, axum::Json(json!({"jwt": "stolen"}))) }
+        }),
+    );
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_up = format!("http://{}", trap_listener.local_addr().unwrap());
+    let trap_url = format!("{trap_up}/trap");
+    tokio::spawn(async move { axum::serve(trap_listener, trap_router).await.unwrap() });
+    let redir_router = Router::new().route(
+        "/api/auth",
+        post(move || {
+            let loc = trap_url.clone();
+            async move { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]) }
+        }),
+    );
+    let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_up = format!("http://{}", redir_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(redir_listener, redir_router).await.unwrap() });
+    // Approve every fixture origin, so only the redirect policy keeps credentials at home.
+    let mut app = App::with_origins(&[&up, &dead, &redir_up, &trap_up]).await;
+    app.sign_in().await;
 
     let ok = format!(
         "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
@@ -1058,30 +1178,6 @@ async fn rdockr_test_config_messages() {
     );
 
     // 307 redirect on api/auth is never followed, so credentials are not replayed elsewhere.
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let leaked = Arc::new(AtomicBool::new(false));
-    let leaked_trap = leaked.clone();
-    let trap_router = Router::new().route(
-        "/trap",
-        post(move || {
-            leaked_trap.store(true, Ordering::SeqCst);
-            async { (StatusCode::OK, axum::Json(json!({"jwt": "stolen"}))) }
-        }),
-    );
-    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let trap_url = format!("http://{}/trap", trap_listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(trap_listener, trap_router).await.unwrap() });
-    let redir_router = Router::new().route(
-        "/api/auth",
-        post(move || {
-            let loc = trap_url.clone();
-            async move { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]) }
-        }),
-    );
-    let redir_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let redir_up = format!("http://{}", redir_listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(redir_listener, redir_router).await.unwrap() });
     let redir = format!(
         "data[url]={}&data[username]=admin&data[password]=pw&data[type]={RDOCKR}",
         enc(&redir_up)
@@ -1093,6 +1189,13 @@ async fn rdockr_test_config_messages() {
     assert!(
         !leaked.load(Ordering::SeqCst),
         "credentials were redirected"
+    );
+    // The rdockr login is held to the approved origins like every other enhanced request.
+    let mut unapproved = App::with_origins(&[&dead]).await;
+    unapproved.sign_in().await;
+    assert_eq!(
+        unapproved.post_form("/test_config", &ok).await.1,
+        "Could not connect to rdockr"
     );
 }
 

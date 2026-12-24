@@ -430,7 +430,8 @@ async fn store_logic(
         None => valid_tag_ids(state, user_id, input.map.get("tags")).await?,
         Some(_) => Vec::new(),
     };
-    // Item, order, new tags (for API imports) and pivots in one transaction.
+    // Item, order, new tags (for API imports) and pivots in one transaction: a failing write
+    // leaves no half-saved item. None: the item stopped being editable meanwhile.
     let save = async {
         let mut tx = state.db.begin().await?;
         let tags = match tag_names {
@@ -439,21 +440,32 @@ async fn store_logic(
         };
         let id = match existing {
             Some(item) => {
-                items::update(&mut *tx, item.id, &it).await?;
+                if !items::update(&mut *tx, item.id, &it).await? {
+                    return Ok(None);
+                }
                 item.id
             }
             None => items::insert(&mut *tx, &it).await?,
         };
         if let Some(order) = input.s("order").and_then(|o| o.parse().ok()) {
-            items::set_order(&mut *tx, id, order).await?;
+            items::set_order(&mut *tx, id, it.user_id, order).await?;
         }
         items::set_tags(&mut tx, id, &tags).await?;
         tx.commit().await?;
-        Ok::<i64, anyhow::Error>(id)
+        Ok::<Option<i64>, anyhow::Error>(Some(id))
     }
     .await;
     let id = match save {
-        Ok(id) => id,
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            if let Some(path) = new_icon_file.as_deref() {
+                uploads::remove_replaced(state, Some(path), None).await;
+            }
+            return Ok(Err(vec![(
+                "item",
+                "The item is no longer editable.".into(),
+            )]));
+        }
         Err(e) => {
             if let Some(path) = new_icon_file.as_deref() {
                 uploads::remove_replaced(state, Some(path), None).await;
@@ -773,7 +785,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let Some(item) = find_editable(&state, user.id, id, items::TYPE_ITEM).await? else {
+    let Some(item) = find_editable(&state, &user, &session, id, items::TYPE_ITEM).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let input = read_input(&headers, &body).await;
@@ -792,19 +804,26 @@ pub(crate) async fn flash(state: &AppState, session: &Session, key: &str) -> any
     Ok(())
 }
 
-/// An item (or tag, by `item_type`) the user may change: never the dashboard tag (id 0),
-/// which the whole app relies on.
+/// Shared items are visible to everyone but writable only by a signed-in admin.
+pub(crate) fn may_write_item(
+    item: &Item,
+    user: &crate::db::users::User,
+    session: &Session,
+) -> bool {
+    item.id != items::DASHBOARD_TAG
+        && (item.user_id == user.id
+            || (item.user_id == 0 && auth::can_manage_shared(user, session)))
+}
+
 pub(crate) async fn find_editable(
     state: &AppState,
-    user_id: i64,
+    user: &crate::db::users::User,
+    session: &Session,
     id: i64,
     item_type: i64,
 ) -> sqlx::Result<Option<Item>> {
-    if id == items::DASHBOARD_TAG {
-        return Ok(None);
-    }
-    let found = items::find(&state.db, user_id, id).await?;
-    Ok(found.filter(|i| i.item_type == item_type))
+    let found = items::find(&state.db, user.id, id).await?;
+    Ok(found.filter(|i| i.item_type == item_type && may_write_item(i, user, session)))
 }
 
 /// `destroy`: soft delete, or permanent with a truthy `force` (trashed rows only).
@@ -812,7 +831,7 @@ pub(crate) async fn find_editable(
 pub(crate) async fn delete_item(
     state: &AppState,
     session: &Session,
-    user_id: i64,
+    user: &crate::db::users::User,
     id: i64,
     item_type: i64,
     headers: &HeaderMap,
@@ -824,25 +843,24 @@ pub(crate) async fn delete_item(
     }
     let input = read_input(headers, body).await;
     if input.map.get("force").is_some_and(php_bool) {
-        let trashed = items::find_with_trashed(&state.db, user_id, id)
+        let trashed = items::find_with_trashed(&state.db, user.id, id)
             .await?
-            .filter(|i| i.item_type == item_type);
+            .filter(|i| i.item_type == item_type && may_write_item(i, user, session));
         // A stale trash page must not delete a row restored meanwhile.
         let Some(trashed) = trashed else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
-        if !items::force_delete(&state.db, id).await? {
+        if !items::force_delete(&state.db, &trashed).await? {
             return Ok(StatusCode::NOT_FOUND.into_response());
         }
         uploads::remove_replaced(state, trashed.icon.as_deref(), None).await;
     } else {
-        if find_editable(state, user_id, id, item_type)
-            .await?
-            .is_none()
-        {
+        let Some(item) = find_editable(state, user, session, id, item_type).await? else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        if !items::soft_delete(&state.db, &item).await? {
             return Ok(StatusCode::NOT_FOUND.into_response());
         }
-        items::soft_delete(&state.db, id).await?;
     }
     flash(state, session, "app.alert.success.item_deleted").await?;
     Ok(view::redirect(back_to))
@@ -859,7 +877,7 @@ async fn destroy(
     delete_item(
         &state,
         &session,
-        user.id,
+        &user,
         id,
         items::TYPE_ITEM,
         &headers,
@@ -872,22 +890,22 @@ async fn destroy(
 pub(crate) async fn restore_item(
     state: &AppState,
     session: &Session,
-    user_id: i64,
+    user: &crate::db::users::User,
     id: i64,
     item_type: i64,
     back_to: &str,
 ) -> Result<Response, AppError> {
-    if id == items::DASHBOARD_TAG {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    let Some(trashed) = items::find_with_trashed(&state.db, user_id, id)
+    let Some(item) = items::find_with_trashed(&state.db, user.id, id)
         .await?
-        .filter(|i| i.item_type == item_type && i.deleted_at.is_some())
+        .filter(|i| {
+            i.item_type == item_type && i.deleted_at.is_some() && may_write_item(i, user, session)
+        })
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    items::restore(&state.db, trashed.id).await?;
-    flash(state, session, "app.alert.success.item_restored").await?;
+    if items::restore(&state.db, &item).await? {
+        flash(state, session, "app.alert.success.item_restored").await?;
+    }
     Ok(view::redirect(back_to))
 }
 
@@ -897,36 +915,44 @@ async fn restore(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    restore_item(&state, &session, user.id, id, items::TYPE_ITEM, "/items").await
+    restore_item(&state, &session, &user, id, items::TYPE_ITEM, "/items").await
 }
 
 async fn set_pin(
     state: &AppState,
-    user_id: i64,
+    user: &crate::db::users::User,
+    session: &Session,
     id: i64,
     pinned: bool,
 ) -> Result<Response, AppError> {
-    if id == items::DASHBOARD_TAG || items::find(&state.db, user_id, id).await?.is_none() {
+    let Some(item) = items::find(&state.db, user.id, id)
+        .await?
+        .filter(|i| may_write_item(i, user, session))
+    else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if !items::set_pinned(&state.db, &item, pinned).await? {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    items::set_pinned(&state.db, id, pinned).await?;
     Ok(view::redirect("/"))
 }
 
 async fn pin(
     State(state): State<AppState>,
     RequireUser(user): RequireUser,
+    session: Session,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    set_pin(&state, user.id, id, true).await
+    set_pin(&state, &user, &session, id, true).await
 }
 
 async fn unpin(
     State(state): State<AppState>,
     RequireUser(user): RequireUser,
+    session: Session,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    set_pin(&state, user.id, id, false).await
+    set_pin(&state, &user, &session, id, false).await
 }
 
 /// `/items/pintoggle/{id}/{ajax?}/{tag?}`: the AJAX form answers with the tag's sortable.
@@ -940,11 +966,14 @@ async fn pintoggle(
     let Some(item) = (match p.get("id").and_then(|i| i.parse().ok()) {
         Some(id) if id != items::DASHBOARD_TAG => items::find(db, user.id, id).await?,
         _ => None,
-    }) else {
+    })
+    .filter(|i| may_write_item(i, &user, &session)) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     if !crate::db::truthy(p.get("ajax").map(String::as_str)) {
-        items::toggle_pinned(db, item.id).await?;
+        if !items::toggle_pinned(db, &item).await? {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        }
         return Ok(view::redirect("/"));
     }
     // The AJAX answer is the tag's sortable: check the tag before changing anything.
@@ -952,7 +981,9 @@ async fn pintoggle(
     let Some(tag) = items::find(db, user.id, tag_id).await?.filter(Item::is_tag) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    items::toggle_pinned(db, item.id).await?;
+    if !items::toggle_pinned(db, &item).await? {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
     let page = Page::load(&state, &session, &user, "items.pintoggle").await?;
     let tags_mode = page.settings.get("treat_tags_as") == Some("tags");
     let apps = if tag_id == 0 && tags_mode {
@@ -980,6 +1011,7 @@ async fn pintoggle(
 async fn set_order(
     State(state): State<AppState>,
     RequireUser(user): RequireUser,
+    session: Session,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
@@ -990,17 +1022,24 @@ async fn set_order(
         Some(Value::Null) | None => vec![],
         Some(v) => vec![v.clone()],
     };
-    // One transaction: an interrupted or concurrent reorder never leaves a half-written order.
-    let mut tx = state.db.begin().await?;
+    let mut order = Vec::new();
     for (o, v) in ids.iter().filter(|v| !v.is_null()).enumerate() {
         let id = match v {
             Value::Number(n) => n.as_i64(),
             Value::String(s) => s.parse().ok(),
             _ => None,
         };
-        if let Some(id) = id {
-            items::set_order_scoped(&mut *tx, user.id, id, o as i64).await?;
+        if let Some(id) = id
+            && let Some(item) = items::find(&state.db, user.id, id).await?
+            && may_write_item(&item, &user, &session)
+        {
+            order.push((id, item.user_id, o as i64));
         }
+    }
+    // One transaction: an interrupted or concurrent reorder never leaves a half-written order.
+    let mut tx = state.db.begin().await?;
+    for (id, owner, o) in order {
+        items::set_order(&mut *tx, id, owner, o).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::OK.into_response())

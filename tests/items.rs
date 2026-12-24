@@ -146,6 +146,63 @@ impl App {
     }
 }
 
+#[tokio::test]
+async fn shared_tiles_are_readable_but_only_password_admin_can_mutate_them() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query(
+        "INSERT INTO items (id, title, url, pinned, type, user_id, \"order\") VALUES
+                 (101, 'Shared tile', 'https://example.test', 1, 0, 0, 9),
+                 (102, 'Personal tile', 'https://example.test', 1, 0, 1, 8)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(app.get("/items").await.body.contains("Shared tile"));
+    assert_eq!(
+        app.get("/items/unpin/101").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.get("/items/unpin/102").await.status, StatusCode::FOUND);
+    assert_eq!(
+        app.post_form("/order", "order[]=101&order[]=102")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let unchanged: (i64, i64) =
+        sqlx::query_as("SELECT pinned, \"order\" FROM items WHERE id = 101")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(unchanged, (1, 9));
+    let owned: (i64, i64) = sqlx::query_as("SELECT pinned, \"order\" FROM items WHERE id = 102")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(owned, (0, 1));
+
+    let token = app.csrf().await;
+    let password = format!("owner-{:x}", rand::random::<u64>());
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(rdash::db::users::hash_password(&password).unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.post_form("/login", &format!("_token={token}&password={password}"))
+            .await
+            .location(),
+        "/"
+    );
+    assert_eq!(app.get("/items/unpin/101").await.status, StatusCode::FOUND);
+    let pin: i64 = sqlx::query_scalar("SELECT pinned FROM items WHERE id = 101")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(pin, 0);
+}
+
 async fn insert_item(db: &SqlitePool, id: i64, title: &str, pinned: bool, tag: i64) {
     sqlx::query(
         "INSERT INTO items (id, title, colour, url, pinned, \"order\", type, user_id) \
