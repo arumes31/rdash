@@ -39,8 +39,10 @@ impl EnhancedApp for NginxProxyManager {
             let token = up
                 .send(login)
                 .await
+                .filter(|r| (200..300).contains(&r.status))
                 .and_then(|r| r.json())
                 .and_then(|j| j.get("token").map(php_string))
+                .filter(|t| !t.is_empty())
                 .context("NPM login failed")?;
             let hosts = up
                 .request(Method::GET, &up.url("api/reports/hosts"))
@@ -49,6 +51,7 @@ impl EnhancedApp for NginxProxyManager {
             let data = up
                 .send(hosts)
                 .await
+                .filter(|r| (200..300).contains(&r.status))
                 .and_then(|r| r.json())
                 .context("NPM hosts report failed")?;
             let field = |k: &str| {

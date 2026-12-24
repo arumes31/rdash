@@ -65,12 +65,16 @@ impl EnhancedApp for SpeedtestTracker {
     fn livestats<'a>(&'a self, up: &'a Upstream) -> BoxFut<'a, anyhow::Result<Stats>> {
         Box::pin(async move {
             let req = up.request(Method::GET, &up.url("api/speedtest/latest/"));
-            let details = up
+            let reply = up
                 .send(req)
                 .await
-                .context("Speedtest Tracker unreachable")?
-                .json()
-                .context("Speedtest Tracker sent no JSON")?;
+                .context("Speedtest Tracker unreachable")?;
+            anyhow::ensure!(
+                (200..300).contains(&reply.status),
+                "Speedtest Tracker answered {}",
+                reply.status
+            );
+            let details = reply.json().context("Speedtest Tracker sent no JSON")?;
             let data = details.get("data").context("no data")?;
             let chosen = up
                 .value("availablestats")

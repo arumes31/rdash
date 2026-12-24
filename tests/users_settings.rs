@@ -25,8 +25,14 @@ struct Res {
 
 impl App {
     async fn new() -> App {
+        Self::with_admin_js(false).await
+    }
+
+    async fn with_admin_js(allow_admin_js: bool) -> App {
         let dir = TempDir::new().unwrap();
-        let router = rdash::build_app(dir.path()).await.unwrap();
+        let mut config = rdash::config::Config::new(dir.path());
+        config.allow_admin_js = allow_admin_js;
+        let router = rdash::router(rdash::build_state_with(config).await.unwrap());
         let mut app = App {
             dir,
             router,
@@ -37,6 +43,22 @@ impl App {
         let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
         app.token = body[start..start + 40].to_string();
         app
+    }
+
+    async fn login_admin(&mut self) {
+        let password = format!("admin-{:x}", rand::random::<u64>());
+        sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+            .bind(rdash::db::users::hash_password(&password).unwrap())
+            .execute(&self.db().await)
+            .await
+            .unwrap();
+        assert_eq!(
+            self.post("/login", &format!("password={password}"))
+                .await
+                .location,
+            "/"
+        );
+        self.refresh_token().await;
     }
 
     async fn db(&self) -> SqlitePool {
@@ -146,6 +168,7 @@ impl App {
 #[tokio::test]
 async fn admin_creates_edits_and_deletes_a_user() {
     let mut app = App::new().await;
+    app.login_admin().await;
     let index = app.get("/users").await;
     assert_eq!(index.status, StatusCode::OK);
     assert!(index.body.contains(r#"<a href="/users/create""#));
@@ -288,6 +311,21 @@ async fn admin_creates_edits_and_deletes_a_user() {
 }
 
 #[tokio::test]
+async fn passwordless_admin_cannot_manage_accounts() {
+    let mut app = App::new().await;
+    assert_eq!(app.get("/users").await.location, "/login");
+    let res = app
+        .post("/users/1", "_method=PATCH&password=synthetic")
+        .await;
+    assert_ne!(res.status, StatusCode::OK);
+    let unchanged: Option<String> = sqlx::query_scalar("SELECT password FROM users WHERE id = 1")
+        .fetch_one(&app.db().await)
+        .await
+        .unwrap();
+    assert!(unchanged.is_none());
+}
+
+#[tokio::test]
 async fn non_admin_is_sent_to_the_dashboard() {
     let mut app = App::new().await;
     sqlx::query("INSERT INTO users (id, username, email) VALUES (2, 'kid', 'k@x.test')")
@@ -295,6 +333,7 @@ async fn non_admin_is_sent_to_the_dashboard() {
         .await
         .unwrap();
     app.post("/userselect/2", "").await;
+    app.refresh_token().await;
     for uri in ["/users", "/users/create", "/users/1/edit"] {
         assert_eq!(app.get(uri).await.location, "/", "{uri}");
     }
@@ -304,6 +343,7 @@ async fn non_admin_is_sent_to_the_dashboard() {
 #[tokio::test]
 async fn password_user_must_log_in_and_autologin_url_works() {
     let mut app = App::new().await;
+    app.login_admin().await;
     app.post(
         "/users",
         "username=pat&email=p%40x.test&password=s3cret-pw&password_confirmation=s3cret-pw&public_front=0&autologin_allow=1",
@@ -316,6 +356,9 @@ async fn password_user_must_log_in_and_autologin_url_works() {
             .unwrap();
     app.post(&format!("/userselect/{id}"), "").await;
     assert_eq!(app.get("/").await.location, "/login");
+    let body = app.get("/login").await.body;
+    let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
+    app.token = body[start..start + 40].to_string();
     app.post("/login", "password=wrong").await;
     assert_eq!(app.get("/").await.location, "/login");
     assert_eq!(app.post("/login", "password=s3cret-pw").await.location, "/");
@@ -349,6 +392,7 @@ async fn password_user_must_log_in_and_autologin_url_works() {
 #[tokio::test]
 async fn settings_round_trip_into_setting_user() {
     let mut app = App::new().await;
+    app.login_admin().await;
     let list = app.get("/settings").await.body;
     assert!(list.contains("Appearance") && list.contains(r#"href="/settings/edit/3""#));
     assert!(
@@ -458,7 +502,8 @@ async fn settings_round_trip_into_setting_user() {
 
 #[tokio::test]
 async fn custom_css_and_js_appear_on_the_dashboard() {
-    let mut app = App::new().await;
+    let mut app = App::with_admin_js(true).await;
+    app.login_admin().await;
     app.post(
         "/settings/edit/10",
         "_method=PATCH&value=body+%7B+color%3A+red%3B+%7D",
@@ -469,6 +514,27 @@ async fn custom_css_and_js_appear_on_the_dashboard() {
     let dash = app.get("/").await.body;
     assert!(dash.contains("body { color: red; }"));
     assert!(dash.contains("window.x=1;"));
+}
+
+#[tokio::test]
+async fn custom_js_is_opt_in_and_passwordless_admin_cannot_save_it() {
+    let mut app = App::new().await;
+    assert_eq!(
+        app.post(
+            "/settings/edit/11",
+            "_method=PATCH&value=window.synthetic%3D1%3B"
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    app.login_admin().await;
+    app.post(
+        "/settings/edit/11",
+        "_method=PATCH&value=window.synthetic%3D1%3B",
+    )
+    .await;
+    assert!(!app.get("/").await.body.contains("window.synthetic=1;"));
 }
 
 #[tokio::test]
@@ -526,4 +592,24 @@ async fn rdash_count(app: &App) -> i64 {
         .fetch_one(&app.db().await)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn system_setting_clear_is_404_and_users_page_handles_empty_fields() {
+    let mut app = App::new().await;
+    assert_eq!(
+        app.get("/settings/clear/1").await.status,
+        StatusCode::NOT_FOUND
+    );
+    // The users page needs a password-authenticated admin; check the empty fields on another user.
+    app.login_admin().await;
+    sqlx::query(
+        "INSERT INTO users (id, username, email, password, autologin) VALUES (2, 'kid', 'k@x.test', '', '')",
+    )
+    .execute(&app.db().await)
+    .await
+    .unwrap();
+    let body = app.get("/users").await.body;
+    assert!(!body.contains("/autologin/"), "{body}");
+    assert!(body.contains(r#"<td><i class="fa fa-times"></i></td>"#));
 }

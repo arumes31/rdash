@@ -1,8 +1,8 @@
 <h1 align="center">
   <picture>
-    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
-    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
-    <img src=".github/assets/banner-light.svg" width="100%" alt="rdash: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=4">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=4">
+    <img src="docs/assets/rdash-hero-dark.png?v=4" width="100%" alt="rdash logo, a stag in a Rust-orange gear: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
   </picture>
 </h1>
 
@@ -146,11 +146,13 @@ backup if you want to undo changes made while rdash ran, then start it again.
 | `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
 | `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
 | `RDASH_LAYOUT` | launcher | `tiles` keeps Heimdall's tile layout |
-| `RDASH_ADMIN_PASSWORD` | unset | Password for `admin` on a **new** database. Unset: a random one is written to `$RDASH_CONFIG/initial-admin-password` (owner-only) |
+| `RDASH_ALLOW_ADMIN_JS` | `false` | Set `true` only after reviewing saved Custom JavaScript. Only a password-authenticated admin can edit or run it |
+| `RDASH_ADMIN_PASSWORD` | unset | Password for a new or imported **passwordless** admin. Does not replace an existing password. New DB + unset: a random one is written to `$RDASH_CONFIG/initial-admin-password` (owner-only) |
 | `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`) |
 | `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled). Only sent to ruptime, never to the browser |
 | `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client, for the login and autocomplete limits. Unset: the peer address is used. Set it behind a proxy, or every visitor shares one login limit |
-| `ALLOW_INTERNAL_REQUESTS` | `false` | As in Heimdall: let website lookup and icon downloads fetch private/LAN addresses (with self-signed certificates). Enhanced-app stats always may |
+| `ALLOW_INTERNAL_REQUESTS` | `false` | Let website lookup and icon downloads fetch private/LAN addresses (with self-signed certificates). Does not grant enhanced-app network access |
+| `RDASH_INTEGRATION_ORIGINS` | unset | Exact comma-separated HTTP(S) origins approved for enhanced-app tests and live stats, e.g. `http://portainer:9000,https://tautulli.example.com`. No paths, credentials, wildcards or redirects |
 | `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
 
 Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
@@ -162,9 +164,16 @@ as in Heimdall.
   `Secure`, and set HSTS in the proxy. rdash itself sends `X-Frame-Options`, `frame-ancestors`,
   `nosniff` and `Referrer-Policy`, but no CORS header.
 - **A user without a password is open to everyone who can reach rdash**, as in Heimdall: visitors
-  can add, change and delete that user's apps, edit their settings (custom JS included) and make
-  rdash query the configured apps. The same holds for *public front* while the user has no
+  can add, change and delete that user's own apps or edit their non-admin settings. The same holds for *public front* while the user has no
   password. Give every user a password unless rdash sits on a trusted network only.
+- **Admin and shared items:** only a signed-in admin can manage accounts or change global/shared
+  items or run custom JavaScript. Shared items stay visible. Admin autologin URLs are not accepted. If an imported admin
+  still has no password, start once with `RDASH_ADMIN_PASSWORD` set and then remove it from the
+  environment.
+- **Enhanced apps:** password sign-in and an explicitly approved origin are required for live statistics
+  and configuration tests. List only hosts you control or trust, including any needed LAN service,
+  in `RDASH_INTEGRATION_ORIGINS`. Links and tiles still render when enhanced requests are disabled.
+  Keep TLS verification enabled unless you intentionally trust the endpoint without it.
 - **The application list** ships with the binary and is refreshed from `appslist.heimdall.site`
   on start and by "Update app list".
 
@@ -190,10 +199,10 @@ includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19).
 
 ### Enhanced apps
 
-These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager** and
-**Portainer**. Every other app works as a normal tile or card. Item configuration is stored in
-Heimdall's format. Passwords and API keys are kept on save, but only while the app's URL stays the
-same.
+These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager**,
+**Portainer** and **rdockr**. Every other app works as a normal tile or card. Item configuration
+is stored in Heimdall's format. Passwords and API keys are kept on save, but only while the app's
+URL stays the same.
 
 ### Not supported
 

@@ -146,6 +146,63 @@ impl App {
     }
 }
 
+#[tokio::test]
+async fn shared_tiles_are_readable_but_only_password_admin_can_mutate_them() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    sqlx::query(
+        "INSERT INTO items (id, title, url, pinned, type, user_id, \"order\") VALUES
+                 (101, 'Shared tile', 'https://example.test', 1, 0, 0, 9),
+                 (102, 'Personal tile', 'https://example.test', 1, 0, 1, 8)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(app.get("/items").await.body.contains("Shared tile"));
+    assert_eq!(
+        app.get("/items/unpin/101").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.get("/items/unpin/102").await.status, StatusCode::FOUND);
+    assert_eq!(
+        app.post_form("/order", "order[]=101&order[]=102")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let unchanged: (i64, i64) =
+        sqlx::query_as("SELECT pinned, \"order\" FROM items WHERE id = 101")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(unchanged, (1, 9));
+    let owned: (i64, i64) = sqlx::query_as("SELECT pinned, \"order\" FROM items WHERE id = 102")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(owned, (0, 1));
+
+    let token = app.csrf().await;
+    let password = format!("owner-{:x}", rand::random::<u64>());
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(rdash::db::users::hash_password(&password).unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.post_form("/login", &format!("_token={token}&password={password}"))
+            .await
+            .location(),
+        "/"
+    );
+    assert_eq!(app.get("/items/unpin/101").await.status, StatusCode::FOUND);
+    let pin: i64 = sqlx::query_scalar("SELECT pinned FROM items WHERE id = 101")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(pin, 0);
+}
+
 async fn insert_item(db: &SqlitePool, id: i64, title: &str, pinned: bool, tag: i64) {
     sqlx::query(
         "INSERT INTO items (id, title, colour, url, pinned, \"order\", type, user_id) \
@@ -1028,4 +1085,103 @@ async fn icon_files_follow_the_items_that_use_them() {
         assert_eq!(icons.join("shared.png").exists(), id == 20);
     }
     assert!(!app.dir.path().join("www").join(&own).exists());
+}
+
+#[tokio::test]
+async fn audit_regressions_items_and_tags() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_tag(&db, 3, "Media", "media").await;
+    insert_item(&db, 5, "App", true, 3).await;
+    let token = app.csrf().await;
+
+    // Creating an item with a bogus/missing icon path drops it to NULL.
+    let res = app
+        .post_form(
+            "/items",
+            &format!(
+                "_token={token}&title=NoIcon&url=https://x.test&icon=../../rdash.key&tags[]=0"
+            ),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    let icon: Option<String> = sqlx::query_scalar("SELECT icon FROM items WHERE title = 'NoIcon'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(icon, None);
+
+    // Updating an item with type=1 keeps it as an app.
+    let res = app
+        .post_form(
+            "/items/5",
+            &format!("_token={token}&_method=PATCH&title=App&url=https://x.test&type=1&tags[]=3"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    let ty: i64 = sqlx::query_scalar("SELECT type FROM items WHERE id = 5")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(ty, 0);
+
+    // Restoring a missing or live item returns 404.
+    assert_eq!(
+        app.get("/items/restore/999").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get("/items/restore/5").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Home tag cannot be pin-toggled; pintoggle rejects a non-tag target.
+    assert_eq!(
+        app.get("/items/pintoggle/0").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get("/items/pintoggle/5/1/5").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // tag/add rejects non-tag targets and deduplicates repeated attaches.
+    assert_eq!(app.get("/tag/add/5/5").await.body, "0");
+    for _ in 0..2 {
+        assert_eq!(app.get("/tag/add/3/5").await.body, "1");
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM item_tag WHERE tag_id = 3 AND item_id = 5")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+
+    // A search provider without a URL redirects home.
+    assert_eq!(
+        app.get("/search?provider=tiles&q=foo").await.location(),
+        "/"
+    );
+
+    // Failed API import (invalid file/missing url) leaves no orphan tags.
+    let bad = serde_json::json!({"title": "Bad", "url": "javascript:x", "tags": ["GhostTag"]});
+    let res = post_json(&mut app, "/api/item", bad, Some(&token)).await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    let ghosts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE title = 'GhostTag'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(ghosts, 0);
+
+    // Categories mode renders properly via the batched query.
+    let mut tiles = App::tiles().await;
+    let tdb = tiles.db().await;
+    insert_tag(&tdb, 3, "Media", "media").await;
+    insert_item(&tdb, 5, "Player", true, 3).await;
+    sqlx::query("UPDATE settings SET value = 'categories' WHERE key = 'treat_tags_as'")
+        .execute(&tdb)
+        .await
+        .unwrap();
+    let body = tiles.get("/").await.body;
+    assert!(body.contains("data-name=\"Media\"") && body.contains("data-name=\"Player\""));
 }

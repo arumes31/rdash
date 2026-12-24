@@ -26,7 +26,7 @@ served under `/storage/...` like Heimdall.
 **ADR-003 DOM compatibility.** Templates are ports of Heimdall's Blade views with the same
 element ids/classes (`#sortable`, `.item`, `.title`, `.details`, `.appheader`, `#search`, ...).
 Heimdall's compiled frontend (`public/build`, `public/css`, `public/js`, `public/img`,
-`public/webfonts`, favicons) is vendored into `assets/` and embedded in the binary. Custom CSS
+`public/webfonts`) is vendored into `assets/` and embedded in the binary. Custom CSS
 and JS from settings are injected the same way Heimdall does. Languages come from Heimdall's
 `lang/*/app.php`, converted once to JSON and embedded.
 

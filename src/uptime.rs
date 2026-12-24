@@ -5,11 +5,12 @@
 //! is only sent to ruptime; the browser gets status and uptime per item id.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -55,27 +56,35 @@ pub fn configured() -> Option<(String, String)> {
     Some((url, key))
 }
 
-/// When the list was fetched, from which ruptime URL, and the list.
-type Cached = Mutex<Option<(Instant, String, Vec<Monitor>)>>;
+/// Largest ruptime `/api/uptime` reply accepted.
+const MAX_REPLY: usize = 4 * 1024 * 1024;
 
-fn cache() -> &'static Cached {
-    static C: OnceLock<Cached> = OnceLock::new();
-    C.get_or_init(Default::default)
-}
+type Cached = (Instant, String, Vec<Monitor>, bool);
 
-/// The monitor list, fresh at most [`TTL`] ago. A failed fetch keeps the last good list.
-async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> {
-    let mut c = cache().lock().await;
-    if let Some((at, from, list)) = c.as_ref()
+/// Per-`AppState` cache of ruptime's monitor list: `(fetched_at, url, monitors, stale)`.
+#[derive(Default)]
+pub struct UptimeCache(Mutex<Option<Cached>>);
+
+/// The monitor list, fresh at most [`TTL`] ago, plus whether it is stale after a failed fetch.
+/// A failed or oversized fetch keeps the last good list and marks it stale.
+async fn monitors(
+    cache: &UptimeCache,
+    http: &reqwest::Client,
+    url: &str,
+    key: &str,
+) -> (Vec<Monitor>, bool) {
+    let mut c = cache.0.lock().await;
+    if let Some((at, from, list, stale)) = c.as_ref()
         && from == url
         && at.elapsed() < TTL
     {
-        return list.clone();
+        return (list.clone(), *stale);
     }
     #[derive(Deserialize)]
     struct Reply {
         uptime: Vec<Monitor>,
     }
+    let mut oversized = false;
     let fetched = async {
         let r = http
             .get(format!("{}/api/uptime", url.trim_end_matches('/')))
@@ -84,24 +93,33 @@ async fn monitors(http: &reqwest::Client, url: &str, key: &str) -> Vec<Monitor> 
             .send()
             .await
             .ok()?;
-        r.error_for_status().ok()?.json::<Reply>().await.ok()
+        let r = r.error_for_status().ok()?;
+        let Some(body) = crate::uploads::read_capped(r, MAX_REPLY).await else {
+            oversized = true;
+            return None;
+        };
+        serde_json::from_slice::<Reply>(&body).ok()
     }
     .await;
     match fetched {
         Some(r) => {
-            *c = Some((Instant::now(), url.to_string(), r.uptime.clone()));
-            r.uptime
+            *c = Some((Instant::now(), url.to_string(), r.uptime.clone(), false));
+            (r.uptime, false)
         }
         None => {
             // Not logged with the URL in case it carries credentials; retry after the TTL.
-            tracing::warn!("ruptime status fetch failed");
+            if oversized {
+                tracing::warn!("ruptime status reply failed or exceeded {MAX_REPLY} bytes");
+            } else {
+                tracing::warn!("ruptime status fetch failed");
+            }
             let old = c
                 .as_ref()
-                .filter(|(_, from, _)| from == url)
-                .map(|(_, _, l)| l.clone())
+                .filter(|(_, from, _, _)| from == url)
+                .map(|(_, _, l, _)| l.clone())
                 .unwrap_or_default();
-            *c = Some((Instant::now(), url.to_string(), old.clone()));
-            old
+            *c = Some((Instant::now(), url.to_string(), old.clone(), true));
+            (old, true)
         }
     }
 }
@@ -114,10 +132,11 @@ fn norm(s: &str) -> String {
 }
 
 fn host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url)
-        .ok()?
-        .host_str()
-        .map(str::to_ascii_lowercase)
+    reqwest::Url::parse(url).ok()?.host_str().map(|h| {
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    })
 }
 
 /// The monitor for an item: same host (a same-named one first), else the same name.
@@ -161,14 +180,15 @@ pub fn status_of(item: &Item, monitors: &[Monitor], alone: bool) -> Option<ItemS
 }
 
 /// `GET /uptime.json`: `{ "<item id>": ItemStatus }`, empty when ruptime is not configured.
+/// Sets `X-Rdash-Uptime: stale` when serving cached or empty data after a failed/oversized fetch.
 pub async fn uptime_json(
     State(state): State<AppState>,
     AllowPublic(user): AllowPublic,
-) -> Result<Json<HashMap<i64, ItemStatus>>, AppError> {
+) -> Result<Response, AppError> {
     let Some((url, key)) = &state.config.ruptime else {
-        return Ok(Json(HashMap::new()));
+        return Ok(Json(HashMap::<i64, ItemStatus>::new()).into_response());
     };
-    let list = monitors(&state.http, url, key).await;
+    let (list, stale) = monitors(&state.uptime, &state.http, url, key).await;
     let apps = items::apps(&state.db, user.id, false).await?;
     let mut on_host: HashMap<String, usize> = HashMap::new();
     for h in apps.iter().filter_map(|i| host(&i.url)) {
@@ -176,12 +196,19 @@ pub async fn uptime_json(
     }
     let alone = |i: &Item| host(&i.url).is_none_or(|h| on_host[&h] == 1);
     // Every dashboard view shows pinned apps only, so anonymous visitors must not learn about the rest.
-    Ok(Json(
-        apps.iter()
-            .filter(|i| i.pinned)
-            .filter_map(|i| status_of(i, &list, alone(i)).map(|s| (i.id, s)))
-            .collect(),
-    ))
+    let map: HashMap<i64, ItemStatus> = apps
+        .iter()
+        .filter(|i| i.pinned)
+        .filter_map(|i| status_of(i, &list, alone(i)).map(|s| (i.id, s)))
+        .collect();
+    let mut res = Json(map).into_response();
+    if stale {
+        res.headers_mut().insert(
+            header::HeaderName::from_static("x-rdash-uptime"),
+            HeaderValue::from_static("stale"),
+        );
+    }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -208,6 +235,13 @@ mod tests {
             appdescription: None,
             role: None,
         }
+    }
+
+    #[test]
+    fn matches_ipv6_literal_host() {
+        let m = [mon("Local", Some("::1"), Some(1), true)];
+        assert_eq!(host("http://[::1]:8080/x").as_deref(), Some("::1"));
+        assert!(pick(&item("Other", "http://[::1]:8080/x"), &m, true).is_some());
     }
 
     #[test]
