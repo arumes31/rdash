@@ -46,13 +46,14 @@ impl App {
     }
 
     async fn login_admin(&mut self) {
+        let password = format!("admin-{:x}", rand::random::<u64>());
         sqlx::query("UPDATE users SET password = ? WHERE id = 1")
-            .bind(rdash::db::users::hash_password("synthetic-admin").unwrap())
+            .bind(rdash::db::users::hash_password(&password).unwrap())
             .execute(&self.db().await)
             .await
             .unwrap();
         assert_eq!(
-            self.post("/login", "password=synthetic-admin")
+            self.post("/login", &format!("password={password}"))
                 .await
                 .location,
             "/"

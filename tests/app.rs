@@ -446,14 +446,15 @@ async fn untouched_admin_gets_a_password_in_a_private_file() {
         .execute(&state.db)
         .await
         .unwrap();
+    let recovery = format!("recovery-{:x}", rand::random::<u64>());
     assert_eq!(
-        rdash::secure_fresh_admin(&state, Some("synthetic-import-recovery".into()))
+        rdash::secure_fresh_admin(&state, Some(recovery.clone()))
             .await
             .unwrap(),
         AdminSetup::FromEnv
     );
     let user = rdash::db::users::find(&state.db, 1).await.unwrap().unwrap();
-    assert!(user.verify_password("synthetic-import-recovery"));
+    assert!(user.verify_password(&recovery));
     assert!(user.autologin.is_none());
     assert_eq!(
         rdash::secure_fresh_admin(&state, Some("not-a-reset".into()))

@@ -53,8 +53,9 @@ impl App {
     }
 
     async fn sign_in(&mut self) {
+        let password = format!("integration-{:x}", rand::random::<u64>());
         sqlx::query("UPDATE users SET password = ? WHERE id = 1")
-            .bind(rdash::db::users::hash_password("synthetic-integration").unwrap())
+            .bind(rdash::db::users::hash_password(&password).unwrap())
             .execute(&self.db)
             .await
             .unwrap();
@@ -82,9 +83,7 @@ impl App {
                 Request::post("/login")
                     .header(header::COOKIE, cookie)
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(format!(
-                        "_token={csrf}&password=synthetic-integration"
-                    )))
+                    .body(Body::from(format!("_token={csrf}&password={password}")))
                     .unwrap(),
             )
             .await

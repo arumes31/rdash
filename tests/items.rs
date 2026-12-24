@@ -183,18 +183,16 @@ async fn shared_tiles_are_readable_but_only_password_admin_can_mutate_them() {
     assert_eq!(owned, (0, 1));
 
     let token = app.csrf().await;
+    let password = format!("owner-{:x}", rand::random::<u64>());
     sqlx::query("UPDATE users SET password = ? WHERE id = 1")
-        .bind(rdash::db::users::hash_password("synthetic-owner").unwrap())
+        .bind(rdash::db::users::hash_password(&password).unwrap())
         .execute(&db)
         .await
         .unwrap();
     assert_eq!(
-        app.post_form(
-            "/login",
-            &format!("_token={token}&password=synthetic-owner")
-        )
-        .await
-        .location(),
+        app.post_form("/login", &format!("_token={token}&password={password}"))
+            .await
+            .location(),
         "/"
     );
     assert_eq!(app.get("/items/unpin/101").await.status, StatusCode::FOUND);
