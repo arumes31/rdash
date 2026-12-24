@@ -8,7 +8,6 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::auth::{RequireUser, Session};
 use crate::db::settings::{self, Setting};
@@ -58,28 +57,15 @@ struct EditTemplate {
     edit_value: String,
 }
 
-/// A JSON object's entries in document order (serde_json's map would sort them).
+/// A JSON object's entries in document order (`serde_json` uses `preserve_order`).
 fn json_options(s: Option<&str>) -> Vec<(String, String)> {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        type Value = Vec<(String, String)>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object of strings")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
-            let mut out = vec![];
-            while let Some(e) = m.next_entry()? {
-                out.push(e);
-            }
-            Ok(out)
-        }
-    }
-    s.and_then(|s| {
-        serde_json::Deserializer::from_str(s)
-            .deserialize_map(V)
-            .ok()
-    })
-    .unwrap_or_default()
+    s.and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).ok())
+        .map(|m| {
+            m.into_iter()
+                .filter_map(|(k, v)| v.as_str().map(|val| (k, val.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The (value, label key) choices of a select setting.
@@ -121,16 +107,16 @@ async fn list_value(
     Ok(match s.setting_type.as_str() {
         "image" => match value.filter(|v| !v.is_empty()) {
             Some(v) => {
-                let view = t("app.settings.view");
+                let view = esc(&t("app.settings.view"));
                 format!(
                     "<a href=\"/storage/{}\" title=\"{view}\" target=\"_blank\">{view}</a>",
                     esc(v)
                 )
             }
-            None => t("app.options.none"),
+            None => esc(&t("app.options.none")),
         },
-        "boolean" if truthy(value) => t("app.options.yes"),
-        "boolean" => t("app.options.no"),
+        "boolean" if truthy(value) => esc(&t("app.options.yes")),
+        "boolean" => esc(&t("app.options.no")),
         "select" => {
             let v = value.filter(|v| truthy(Some(v)) && *v != "none");
             let opts = match v {
@@ -138,8 +124,8 @@ async fn list_value(
                 None => vec![],
             };
             match v.and_then(|v| opts.iter().find(|(k, _)| k == v)) {
-                Some((_, label)) => t(label),
-                None => t("app.options.none"),
+                Some((_, label)) => esc(&t(label)),
+                None => esc(&t("app.options.none")),
             }
         }
         // System values (support/donate links) are rdash's own markup, and nobody can edit them;
@@ -163,7 +149,7 @@ async fn edit_value(
             if !value.is_empty() {
                 out += &format!(
                     "<a class=\"setting-view-image\" href=\"/storage/{v}\" title=\"{}\" target=\"_blank\"><img src=\"/storage/{v}\" /></a>",
-                    page.t("app.settings.view"),
+                    esc(&page.t("app.settings.view")),
                     v = esc(value)
                 );
             }
@@ -172,8 +158,8 @@ async fn edit_value(
                 out += &format!(
                     "<a class=\"settinglink\" href=\"/settings/clear/{}\" title=\"{}\">{}</a>",
                     s.id,
-                    page.t("app.settings.remove"),
-                    page.t("app.settings.reset")
+                    esc(&page.t("app.settings.remove")),
+                    esc(&page.t("app.settings.reset"))
                 );
             }
             out
@@ -336,7 +322,14 @@ async fn update(
         form.s("value")
     };
     let old = old_image(&state, &s, user.id).await?;
-    settings::set_user_value(&state.db, s.id, user.id, value.as_deref()).await?;
+    if let Err(e) = settings::set_user_value(&state.db, s.id, user.id, value.as_deref()).await {
+        if s.setting_type == "image"
+            && let Some(path) = value.as_deref()
+        {
+            uploads::remove_stored(&state.config, path).await;
+        }
+        return Err(e.into());
+    }
     uploads::remove_replaced(&state, old.as_deref(), value.as_deref()).await;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.setting_updated"));
     Ok(view::redirect("/settings"))
@@ -354,11 +347,12 @@ async fn clear(
     if s.key == "custom_js" && !crate::auth::can_manage_shared(&user, &session) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    if !s.system {
-        let old = old_image(&state, &s, user.id).await?;
-        settings::set_user_value(&state.db, s.id, user.id, Some("")).await?;
-        uploads::remove_replaced(&state, old.as_deref(), None).await;
+    if s.system {
+        return Ok(StatusCode::NOT_FOUND.into_response());
     }
+    let old = old_image(&state, &s, user.id).await?;
+    settings::set_user_value(&state.db, s.id, user.id, Some("")).await?;
+    uploads::remove_replaced(&state, old.as_deref(), None).await;
     let lang = view::language(&state, &session).await?;
     session.flash_success(state.i18n.t(&lang, "app.alert.success.setting_updated"));
     Ok(view::redirect("/settings"))

@@ -196,9 +196,6 @@ pub(crate) fn fill(input: &Input, mut it: ItemInput) -> ItemInput {
     if let Some(p) = input.map.get("pinned") {
         it.pinned = php_bool(p);
     }
-    if let Some(t) = input.s("type").and_then(|t| t.parse().ok()) {
-        it.item_type = t;
-    }
     it
 }
 
@@ -214,12 +211,13 @@ fn check_config(v: Option<&Value>) -> Option<Value> {
     }
 }
 
-/// Downloads an icon URL (ItemController::storelogic). Err is the validation message.
+/// Downloads an icon URL (ItemController::storelogic). `Ok(Ok((path, created)))` reports whether
+/// a new file was written (so a failed save can remove it). `Ok(Err(msg))` is the validation message.
 async fn download_icon(
     state: &AppState,
     url: &str,
     app: Option<&ListApp>,
-) -> anyhow::Result<Result<String, String>> {
+) -> anyhow::Result<Result<(String, bool), String>> {
     // The extension of the path, not of a query string (`icon.png?v=2`).
     let path = reqwest::Url::parse(url).map(|u| u.path().to_string());
     let base = path
@@ -231,8 +229,10 @@ async fn download_icon(
     let Some((_, ext)) = base.rsplit_once('.') else {
         return Ok(Err("Icon URL must have a valid file extension.".into()));
     };
+    let ext_lower = ext.to_ascii_lowercase();
     // Heimdall names an app's icon after the app list entry, so tiles share one file.
     let app_icon = app
+        .filter(|_| url.starts_with(applist::APPSOURCE))
         .and_then(|a| a.icon.as_deref())
         .and_then(|i| i.rsplit('/').next())
         .filter(|n| {
@@ -244,9 +244,11 @@ async fn download_icon(
     // The app's catalog icon already on disk: no download (works offline).
     if let Some(name) = app_icon
         && base == name
-        && state.config.www_dir().join("icons").join(name).is_file()
+        && tokio::fs::metadata(state.config.www_dir().join("icons").join(name))
+            .await
+            .is_ok_and(|m| m.is_file())
     {
-        return Ok(Ok(format!("icons/{name}")));
+        return Ok(Ok((format!("icons/{name}"), false)));
     }
     let fetched = match uploads::safe_fetch(url, uploads::MAX_IMAGE).await {
         Err(Blocked(m)) => return Ok(Err(format!("Icon URL is not allowed: {m}"))),
@@ -257,25 +259,31 @@ async fn download_icon(
             "Icon could not be downloaded from the given URL.".into()
         ));
     };
-    let allowed = ["jpg", "jpeg", "png", "bmp", "gif", "svg", "webp", "ico"].contains(&ext);
-    let Some(sniffed) = uploads::sniff_image(&f.body, ext == "svg").filter(|_| allowed) else {
+    let allowed =
+        ["jpg", "jpeg", "png", "bmp", "gif", "svg", "webp", "ico"].contains(&ext_lower.as_str());
+    let Some(sniffed) = uploads::sniff_image(&f.body, ext_lower == "svg").filter(|_| allowed)
+    else {
         return Ok(Err("Icon must be an image.".into()));
     };
     if let Some(name) = app_icon {
-        let path = state.config.www_dir().join("icons").join(name);
-        if !path.exists() {
-            tokio::fs::create_dir_all(state.config.www_dir().join("icons")).await?;
-            tokio::fs::write(&path, &f.body).await?;
+        let dir = state.config.www_dir().join("icons");
+        let path = dir.join(name);
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            tokio::fs::create_dir_all(&dir).await?;
+            let tmp = dir.join(format!(".{}.tmp", auth::random_token()));
+            tokio::fs::write(&tmp, &f.body).await?;
+            if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(e.into());
+            }
+            return Ok(Ok((format!("icons/{name}"), true)));
         }
-        return Ok(Ok(format!("icons/{name}")));
+        return Ok(Ok((format!("icons/{name}"), false)));
     }
-    Ok(Ok(uploads::store_image(
-        &state.config,
-        "icons",
-        &f.body,
-        sniffed,
-    )
-    .await?))
+    Ok(Ok((
+        uploads::store_image(&state.config, "icons", &f.body, sniffed).await?,
+        true,
+    )))
 }
 
 /// Tag ids from `tags[]` that are tags the user can see (sync() would fail on others).
@@ -329,6 +337,7 @@ async fn store_logic(
     user_id: i64,
     input: &Input,
     existing: Option<&Item>,
+    tag_names: Option<&Value>,
 ) -> anyhow::Result<Result<i64, Errors>> {
     let mut errors = Errors::new();
     validate_item(input, &mut errors);
@@ -349,16 +358,28 @@ async fn store_logic(
             ..Default::default()
         }),
     );
+    it.item_type = items::TYPE_ITEM;
+    let mut new_icon_file = None;
     if let Some((data, ext)) = upload {
-        it.icon = Some(uploads::store_image(&state.config, "icons", data, ext).await?);
+        let stored = uploads::store_image(&state.config, "icons", data, ext).await?;
+        new_icon_file = Some(stored.clone());
+        it.icon = Some(stored);
     } else if let Some(url) = input.s("icon").filter(|i| i.starts_with("http")) {
         match download_icon(state, &url, application.as_ref()).await? {
-            Ok(path) => it.icon = Some(path),
+            Ok((path, created)) => {
+                if created {
+                    new_icon_file = Some(path.clone());
+                }
+                it.icon = Some(path);
+            }
             Err(msg) => return Ok(Err(vec![("file", msg)])),
         }
     }
 
-    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing);
+    if let Some(icon) = it.icon.as_deref() {
+        applist::ensure_builtin_icon(&state.config.www_dir(), icon).await;
+    }
+    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing).await;
     let mut config = check_config(input.map.get("config"));
     // An edit form does not send stored secrets back: keep them. Heimdall's JS shows "*****" as a
     // password mask and clears it on submit; treat a mask that slipped through the same.
@@ -405,26 +426,53 @@ async fn store_logic(
         _ => config.map(|c| php_json(&c)),
     };
 
-    let tags = valid_tag_ids(state, user_id, input.map.get("tags")).await?;
-    // Item, order and tags in one transaction: a failing tag write leaves no half-saved item.
-    let mut tx = state.db.begin().await?;
-    let id = match existing {
-        Some(item) => {
-            if !items::update(&mut *tx, item.id, &it).await? {
-                return Ok(Err(vec![(
-                    "item",
-                    "The item is no longer editable.".into(),
-                )]));
-            }
-            item.id
-        }
-        None => items::insert(&mut *tx, &it).await?,
+    let preset_tags = match tag_names {
+        None => valid_tag_ids(state, user_id, input.map.get("tags")).await?,
+        Some(_) => Vec::new(),
     };
-    if let Some(order) = input.s("order").and_then(|o| o.parse().ok()) {
-        items::set_order(&mut *tx, id, it.user_id, order).await?;
+    // Item, order, new tags (for API imports) and pivots in one transaction: a failing write
+    // leaves no half-saved item. None: the item stopped being editable meanwhile.
+    let save = async {
+        let mut tx = state.db.begin().await?;
+        let tags = match tag_names {
+            Some(raw) => resolve_tags_tx(&mut tx, user_id, raw).await?,
+            None => preset_tags,
+        };
+        let id = match existing {
+            Some(item) => {
+                if !items::update(&mut *tx, item.id, &it).await? {
+                    return Ok(None);
+                }
+                item.id
+            }
+            None => items::insert(&mut *tx, &it).await?,
+        };
+        if let Some(order) = input.s("order").and_then(|o| o.parse().ok()) {
+            items::set_order(&mut *tx, id, it.user_id, order).await?;
+        }
+        items::set_tags(&mut tx, id, &tags).await?;
+        tx.commit().await?;
+        Ok::<Option<i64>, anyhow::Error>(Some(id))
     }
-    items::set_tags(&mut tx, id, &tags).await?;
-    tx.commit().await?;
+    .await;
+    let id = match save {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            if let Some(path) = new_icon_file.as_deref() {
+                uploads::remove_replaced(state, Some(path), None).await;
+            }
+            return Ok(Err(vec![(
+                "item",
+                "The item is no longer editable.".into(),
+            )]));
+        }
+        Err(e) => {
+            if let Some(path) = new_icon_file.as_deref() {
+                uploads::remove_replaced(state, Some(path), None).await;
+            }
+            return Err(e);
+        }
+    };
     let old_icon = existing.and_then(|i| i.icon.as_deref());
     uploads::remove_replaced(state, old_icon, it.icon.as_deref()).await;
     Ok(Ok(id))
@@ -536,6 +584,7 @@ struct FormTemplate {
     colour: String,
     url: String,
     icon: String,
+    icon_url: String,
     pinned: bool,
     appdescription: String,
     /// None: empty `#sapconfig`; Some: shown with this sub-form.
@@ -621,10 +670,7 @@ async fn form_page(
     let preview = match &item {
         Some(i) => Preview {
             colour: i.colour.clone().unwrap_or_else(|| "#222".into()),
-            icon_url: match i.icon.as_deref() {
-                Some(icon) if !icon.is_empty() => format!("/storage/{icon}"),
-                _ => "/img/heimdall-icon-small.png".into(),
-            },
+            icon_url: i.icon_url(),
             title: i.display_title(&page.lang),
             text: title_color(i.colour.as_deref()),
             enhanced: i.description.is_some().then(|| {
@@ -674,6 +720,7 @@ async fn form_page(
             .as_ref()
             .and_then(|i| i.icon.clone())
             .unwrap_or_default(),
+        icon_url: preview.icon_url.clone(),
         pinned: item.as_ref().is_none_or(|i| i.pinned),
         appdescription: item
             .as_ref()
@@ -721,7 +768,7 @@ async fn store(
     body: Bytes,
 ) -> Result<Response, AppError> {
     let input = read_input(&headers, &body).await;
-    match store_logic(&state, user.id, &input, None).await? {
+    match store_logic(&state, user.id, &input, None, None).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
         Ok(_) => {
             flash(&state, &session, "app.alert.success.item_created").await?;
@@ -742,7 +789,7 @@ async fn update(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let input = read_input(&headers, &body).await;
-    match store_logic(&state, user.id, &input, Some(&item)).await? {
+    match store_logic(&state, user.id, &input, Some(&item), None).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
         Ok(_) => {
             flash(&state, &session, "app.alert.success.item_updated").await?;
@@ -850,7 +897,9 @@ pub(crate) async fn restore_item(
 ) -> Result<Response, AppError> {
     let Some(item) = items::find_with_trashed(&state.db, user.id, id)
         .await?
-        .filter(|i| i.item_type == item_type && may_write_item(i, user, session))
+        .filter(|i| {
+            i.item_type == item_type && i.deleted_at.is_some() && may_write_item(i, user, session)
+        })
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
@@ -915,8 +964,8 @@ async fn pintoggle(
 ) -> Result<Response, AppError> {
     let db = &state.db;
     let Some(item) = (match p.get("id").and_then(|i| i.parse().ok()) {
-        Some(id) => items::find(db, user.id, id).await?,
-        None => None,
+        Some(id) if id != items::DASHBOARD_TAG => items::find(db, user.id, id).await?,
+        _ => None,
     })
     .filter(|i| may_write_item(i, &user, &session)) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
@@ -929,7 +978,7 @@ async fn pintoggle(
     }
     // The AJAX answer is the tag's sortable: check the tag before changing anything.
     let tag_id: i64 = p.get("tag").and_then(|t| t.parse().ok()).unwrap_or(0);
-    let Some(tag) = items::find(db, user.id, tag_id).await? else {
+    let Some(tag) = items::find(db, user.id, tag_id).await?.filter(Item::is_tag) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     if !items::toggle_pinned(db, &item).await? {
@@ -940,18 +989,10 @@ async fn pintoggle(
     let apps = if tag_id == 0 && tags_mode {
         // What the dashboard shows in Tags mode: every pinned app, whatever its tags.
         items::apps(db, user.id, true).await?
+    } else if tag_id == 0 {
+        items::dashboard_folders(db, user.id).await?
     } else {
-        let mut apps = if tag_id == 0 {
-            items::pinned_tags(db, user.id).await?
-        } else {
-            vec![]
-        };
-        for a in items::children(db, user.id, tag.id, true).await? {
-            if !apps.iter().any(|x| x.id == a.id) {
-                apps.push(a);
-            }
-        }
-        apps
+        items::children(db, user.id, tag.id, true).await?
     };
     let tiles = TileBuilder::load(&state, &page).await?;
     Ok(view::render(&SortableTemplate {
@@ -981,9 +1022,8 @@ async fn set_order(
         Some(Value::Null) | None => vec![],
         Some(v) => vec![v.clone()],
     };
-    let ids = ids.iter().filter(|v| !v.is_null());
     let mut order = Vec::new();
-    for (o, v) in ids.enumerate() {
+    for (o, v) in ids.iter().filter(|v| !v.is_null()).enumerate() {
         let id = match v {
             Value::Number(n) => n.as_i64(),
             Value::String(s) => s.parse().ok(),
@@ -1100,12 +1140,15 @@ async fn search(
     };
     // Heimdall HTML-escapes the query before URL-encoding it; kept for parity.
     let query = view::esc(q.get("q").map(String::as_str).unwrap_or(""));
-    let base = p.url.clone().unwrap_or_else(|| "/".into());
+    let Some(base) = p.url else {
+        return view::redirect("/");
+    };
     if query.trim().is_empty() {
         return view::redirect(&base);
     }
+    let sep = if base.contains('?') { '&' } else { '?' };
     view::redirect(&format!(
-        "{base}?{}={}",
+        "{base}{sep}{}={}",
         p.query.as_deref().unwrap_or(""),
         php_urlencode(&query)
     ))
@@ -1299,8 +1342,12 @@ async fn api_index(
     Ok(json_response(php_json(&out)))
 }
 
-/// ItemRestController::resolveTags: tag titles to ids, creating missing tags.
-async fn resolve_tags(state: &AppState, user_id: i64, tags: &Value) -> anyhow::Result<Vec<i64>> {
+/// ItemRestController::resolveTags: tag titles to ids, creating missing tags inside the caller's tx.
+async fn resolve_tags_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user_id: i64,
+    tags: &Value,
+) -> anyhow::Result<Vec<i64>> {
     let Value::Array(list) = tags else {
         return Ok(vec![0]);
     };
@@ -1315,11 +1362,11 @@ async fn resolve_tags(state: &AppState, user_id: i64, tags: &Value) -> anyhow::R
                 if title.is_empty() {
                     continue;
                 }
-                match items::find_tag_by_title(&state.db, user_id, &title).await? {
+                match items::find_tag_by_title(&mut **tx, user_id, &title).await? {
                     Some(t) => t.id,
                     None => {
                         items::insert(
-                            &state.db,
+                            &mut **tx,
                             &ItemInput {
                                 url: str_slug(&title),
                                 title,
@@ -1347,18 +1394,9 @@ async fn api_store(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let mut input = read_input(&headers, &body).await;
-    // Validate before resolve_tags creates tags, so a rejected item leaves none behind.
-    let mut errors = Errors::new();
-    validate_item(&input, &mut errors);
-    if !errors.is_empty() {
-        return Ok(invalid(&headers, &session, errors));
-    }
-    if let Some(tags) = input.map.get("tags").cloned() {
-        let ids = resolve_tags(&state, user.id, &tags).await?;
-        input.map.insert("tags".into(), ids.into());
-    }
-    match store_logic(&state, user.id, &input, None).await? {
+    let input = read_input(&headers, &body).await;
+    let tag_names = input.map.get("tags");
+    match store_logic(&state, user.id, &input, None, tag_names).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
         Ok(_) => Ok(json_response(r#"{"status":"OK"}"#.into())),
     }

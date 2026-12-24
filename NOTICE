@@ -4,7 +4,8 @@ Copyright (c) 2026 arumes31. Licensed under the MIT License (see LICENSE).
 rdash is a Rust rebuild of Heimdall (https://github.com/linuxserver/Heimdall) and contains
 material from it:
 
-  - the compiled frontend assets in assets/public/ (CSS, JavaScript, images, fonts, favicons)
+  - the compiled frontend assets in assets/public/ (CSS, JavaScript, images, fonts), except the
+    launcher and the app icons (*-icon*.png, favicon*), which are rdash's own
   - the translations in assets/lang/ (converted from Heimdall's lang/*/app.php)
   - the bundled application list assets/supportedapps.json (Heimdall's
     storage/app/supportedapps.json, generated from https://appslist.heimdall.site)

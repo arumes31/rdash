@@ -7,7 +7,7 @@
                     {{ page.t("app.user.user_list") }}
                 </div>
                 <div class="module-actions">
-                    <a href="/users/create" title="" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
+                    <a href="/users/create" class="button"><i class="fa fa-plus"></i><span>{{ page.t("app.buttons.add") }}</span></a>
                     <a href="/" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
                 </div>
             </header>
@@ -27,19 +27,23 @@
                         {%- for user in users %}
                             <tr>
                                 <td>{{ user.username }}</td>
-                                <td><i class="fa {% if user.password.is_some() %}fa-check{% else %}fa-times{% endif %}" /></td>
+                                <td><i class="fa {% if user.has_password() %}fa-check{% else %}fa-times{% endif %}"></i></td>
                                 <td>
-                                {%- if let Some(uuid) = user.autologin %}
+                                {%- if let Some(uuid) = user.autologin.as_deref() %}
+                                    {%- if !uuid.is_empty() %}
                                     <a href="{{ base_url }}/autologin/{{ uuid }}">{{ base_url }}/autologin/{{ uuid }}</a>
+                                    {%- else %}
+                                    <i class="fa fa-times"></i>
+                                    {%- endif %}
                                 {%- else %}
-                                    <i class="fa fa-times" />
+                                    <i class="fa fa-times"></i>
                                 {%- endif %}
                                 </td>
-                                <td class="text-center"><a href="/users/{{ user.id }}/edit" title="user.settings.edit "><i class="fas fa-edit"></i></a></td>
+                                <td class="text-center"><a href="/users/{{ user.id }}/edit" title="{{ page.t("app.settings.edit") }} {{ user.username }}"><i class="fas fa-edit"></i></a></td>
                                 <td class="text-center">
                                     {%- if user.id != 1 %}
                                         <form method="POST" action="/users/{{ user.id }}" style="display:inline"><input type="hidden" name="_method" id="_method" value="DELETE"><input type="hidden" name="_token" value="{{ page.csrf_token }}">
-                                        <button class="link" type="submit"><i class="fa fa-trash-alt"></i></button>
+                                        <button class="link" type="submit" title="{{ page.t("app.delete") }}"><i class="fa fa-trash-alt"></i></button>
                                         </form>
                                     {%- endif %}
                                 </td>
@@ -47,7 +51,7 @@
                         {%- endfor %}
                     {%- else %}
                         <tr>
-                            <td colspan="4" class="form-error text-center">
+                            <td colspan="5" class="form-error text-center">
                                 <strong>{{ page.t("app.user.settings.no_items") }}</strong>
                             </td>
                         </tr>

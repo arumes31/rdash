@@ -220,7 +220,7 @@ pub struct UsersPage {
 }
 
 impl UsersPage {
-    pub async fn load(state: &AppState, session: &Session, lang: String) -> anyhow::Result<Self> {
+    pub async fn load(state: &AppState, session: &Session) -> anyhow::Result<Self> {
         let user = match session.current_user_id() {
             Some(id) => users::find(&state.db, id).await?,
             None => None,
@@ -233,6 +233,7 @@ impl UsersPage {
             Some(u) => settings::effective(&state.db, u.id).await?,
             None => Settings::default(),
         };
+        let lang = lang_of(&settings);
         let alt_bg = match settings.is_true("trianglify") {
             true => String::new(),
             false => background_style(settings.get("background_image")),
@@ -250,6 +251,23 @@ impl UsersPage {
     pub fn t(&self, key: &str) -> String {
         crate::i18n::get().t(&self.lang, key)
     }
+}
+
+/// The empty-dashboard alert message with escaped "add" and "pin" links.
+pub fn no_apps(state: &AppState, page: &Page) -> String {
+    let link1 = format!(
+        "<a href=\"/items/create\">{}</a>",
+        esc(&page.t("app.dash.link1"))
+    );
+    let link2 = format!(
+        "<a id=\"pin-item\" href=\"\">{}</a>",
+        esc(&page.t("app.dash.link2"))
+    );
+    state.i18n.t_with(
+        &page.lang,
+        "app.dash.no_apps",
+        &[("link1", &link1), ("link2", &link2)],
+    )
 }
 
 /// The `style` attribute for an uploaded background, rendered raw. Only an upload path rdash itself
@@ -368,8 +386,8 @@ impl<'a> TileBuilder<'a> {
         let tag_class = items::tag_class(self.tags.get(&app.id).map_or(&[][..], |t| t));
         let target = match self.window_target.as_deref() {
             _ if app.is_tag() => None,
-            Some("current") => None,
-            t => Some(t.unwrap_or("").to_string()),
+            None | Some("") | Some("current") => None,
+            Some(t) => Some(t.to_string()),
         };
         let livestats = app.enabled().then(|| {
             app.config()

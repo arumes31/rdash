@@ -21,7 +21,7 @@
                 </label>
             </div>
 
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/tags" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </header>
@@ -43,14 +43,14 @@
                 <div class="icon-container">
                     <div id="appimage">
                     {%- if !icon.is_empty() %}
-                    <img src="/storage/{{ icon }}" />
+                    <img src="{{ icon_url }}" />
                     <input class="form-control" type="hidden" name="icon" id="icon" value="{{ icon }}">
                     {%- else %}
                     <img src="/img/heimdall-icon-small.png" />
                     {%- endif %}
                     </div>
                     <div class="upload-btn-wrapper">
-                        <button class="btn">{{ page.t("app.buttons.upload") }} </button>
+                        <button type="button" class="btn">{{ page.t("app.buttons.upload") }} </button>
                         <input type="file" id="upload" name="file" />
                     </div>
                 </div>
@@ -62,7 +62,7 @@
         <footer>
             <div class="section-title">&nbsp;</div>
             <div class="module-actions">
-                <button type="submit"class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
+                <button type="submit" class="button"><i class="fa fa-save"></i><span>{{ page.t("app.buttons.save") }}</span></button>
                 <a href="/tags" class="button"><i class="fa fa-ban"></i><span>{{ page.t("app.buttons.cancel") }}</span></a>
             </div>
         </footer>

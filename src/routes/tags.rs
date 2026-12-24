@@ -61,6 +61,7 @@ struct FormTemplate {
     title: String,
     colour: String,
     icon: String,
+    icon_url: String,
     pinned: bool,
 }
 
@@ -105,6 +106,7 @@ async fn create(
         title: String::new(),
         colour: String::new(),
         icon: String::new(),
+        icon_url: String::new(),
         pinned: true,
     }))
 }
@@ -115,31 +117,29 @@ async fn edit(
     RequireUser(user): RequireUser,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    let Some(tag) = items::find(&state.db, user.id, id)
-        .await?
-        .filter(|t| t.is_tag())
-    else {
+    let Some(tag) = find_editable(&state, &user, &session, id, items::TYPE_TAG).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let page = Page::load(&state, &session, &user, "tags.edit").await?;
     Ok(view::render(&FormTemplate {
         item_id: Some(tag.id),
         title: tag.display_title(&page.lang),
-        colour: tag.colour.unwrap_or_default(),
+        colour: tag.colour.clone().unwrap_or_default(),
+        icon_url: tag.icon_url(),
         icon: tag.icon.unwrap_or_default(),
         pinned: tag.pinned,
         page,
     }))
 }
 
-/// Shared by store and update: validation, upload, then the row to write.
+/// Shared by store and update: validation, upload, then `(row, newly_written_icon)`.
 async fn tag_input(
     state: &AppState,
     headers: &HeaderMap,
     body: &[u8],
     base: ItemInput,
     existing: Option<&Item>,
-) -> anyhow::Result<Result<ItemInput, super::items::Errors>> {
+) -> anyhow::Result<Result<(ItemInput, Option<String>), super::items::Errors>> {
     let input = read_input(headers, body).await;
     let mut errors = Vec::new();
     validate_title(&input, &mut errors);
@@ -148,12 +148,15 @@ async fn tag_input(
         return Ok(Err(errors));
     }
     let mut it = fill(&input, base);
+    let mut new_icon = None;
     if let Some((data, ext)) = upload {
-        it.icon = Some(uploads::store_image(&state.config, "icons", data, ext).await?);
+        let stored = uploads::store_image(&state.config, "icons", data, ext).await?;
+        new_icon = Some(stored.clone());
+        it.icon = Some(stored);
     }
-    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing);
+    uploads::keep_icon_if_missing(&state.config, &mut it.icon, existing).await;
     it.url = str_slug(&it.title);
-    Ok(Ok(it))
+    Ok(Ok((it, new_icon)))
 }
 
 async fn store(
@@ -169,10 +172,15 @@ async fn store(
     };
     match tag_input(&state, &headers, &body, base, None).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
-        Ok(mut it) => {
+        Ok((mut it, new_icon)) => {
             it.item_type = items::TYPE_TAG;
             it.user_id = user.id;
-            items::insert(&state.db, &it).await?;
+            if let Err(e) = items::insert(&state.db, &it).await {
+                if let Some(path) = new_icon.as_deref() {
+                    uploads::remove_stored(&state.config, path).await;
+                }
+                return Err(e.into());
+            }
             flash(&state, &session, "app.alert.success.tag_created").await?;
             Ok(view::redirect("/"))
         }
@@ -192,11 +200,18 @@ async fn update(
     };
     match tag_input(&state, &headers, &body, input_of(&tag), Some(&tag)).await? {
         Err(errors) => Ok(invalid(&headers, &session, errors)),
-        Ok(mut it) => {
+        Ok((mut it, new_icon)) => {
             // A posted `type` must not turn the tag into an app (its pivots point at it).
             it.item_type = items::TYPE_TAG;
-            if !items::update(&state.db, tag.id, &it).await? {
-                return Ok(StatusCode::NOT_FOUND.into_response());
+            let updated = items::update(&state.db, tag.id, &it).await;
+            if !matches!(updated, Ok(true)) {
+                if let Some(path) = new_icon.as_deref() {
+                    uploads::remove_stored(&state.config, path).await;
+                }
+                return match updated {
+                    Err(e) => Err(e.into()),
+                    _ => Ok(StatusCode::NOT_FOUND.into_response()),
+                };
             }
             uploads::remove_replaced(&state, tag.icon.as_deref(), it.icon.as_deref()).await;
             flash(&state, &session, "app.alert.success.tag_updated").await?;
@@ -297,16 +312,7 @@ async fn show(
             label: page.t("app.dash.pin_item"),
         },
     };
-    let link1 = format!("<a href=\"/items/create\">{}</a>", page.t("app.dash.link1"));
-    let link2 = format!(
-        "<a id=\"pin-item\" href=\"\">{}</a>",
-        page.t("app.dash.link2")
-    );
-    let no_apps = state.i18n.t_with(
-        &page.lang,
-        "app.dash.no_apps",
-        &[("link1", &link1), ("link2", &link2)],
-    );
+    let no_apps = view::no_apps(&state, &page);
     let search_form = crate::search::form(
         &state,
         &page.settings,

@@ -19,6 +19,8 @@ pub struct AppState {
     pub limiter: Arc<RateLimiter>,
     pub apps: Arc<crate::enhanced::applist::Apps>,
     pub revoked: Arc<crate::auth::Revoked>,
+    pub search_providers: Arc<crate::search::ProviderCache>,
+    pub uptime: Arc<crate::uptime::UptimeCache>,
 }
 
 impl FromRef<AppState> for Key {
@@ -26,6 +28,10 @@ impl FromRef<AppState> for Key {
         state.cookie_key.clone()
     }
 }
+
+/// Maximum distinct keys tracked by [`RateLimiter`] at once.
+const MAX_KEYS: usize = 16_384;
+const SWEEP_THRESHOLD: usize = 256;
 
 /// Fixed-window limiter like Laravel's RateLimiter: the window starts at the first hit.
 #[derive(Default)]
@@ -38,12 +44,26 @@ impl RateLimiter {
     pub fn hit(&self, key: &str, max: u32, window: Duration) -> bool {
         let mut hits = self.hits.lock().unwrap();
         let now = Instant::now();
-        hits.retain(|_, (start, _)| now.duration_since(*start) < window);
-        let entry = hits.entry(key.to_string()).or_insert((now, 0));
-        if entry.1 >= max {
+        if let Some((expires, count)) = hits.get_mut(key) {
+            if *expires > now {
+                if *count >= max {
+                    return false;
+                }
+                *count += 1;
+                return true;
+            }
+            *expires = now + window;
+            *count = 1;
+            return max > 0;
+        }
+        if hits.len() >= SWEEP_THRESHOLD {
+            hits.retain(|_, (expires, _)| *expires > now);
+        }
+        // Fail closed for new keys at capacity instead of evicting another caller's live limit.
+        if hits.len() >= MAX_KEYS || max == 0 {
             return false;
         }
-        entry.1 += 1;
+        hits.insert(key.to_string(), (now + window, 1));
         true
     }
 
@@ -65,5 +85,22 @@ mod tests {
         assert!(!l.hit("k", 2, w));
         l.clear("k");
         assert!(l.hit("k", 2, w));
+    }
+
+    #[test]
+    fn limiter_keeps_independent_windows_and_caps_size() {
+        let l = RateLimiter::default();
+        assert!(l.hit("long", 1, Duration::from_secs(60)));
+        assert!(l.hit("short", 1, Duration::from_millis(1)));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(l.hit("short", 1, Duration::from_secs(60)));
+        assert!(!l.hit("long", 1, Duration::from_secs(60)));
+        let used = l.hits.lock().unwrap().len();
+        for i in 0..(MAX_KEYS - used) {
+            assert!(l.hit(&format!("k{i}"), 1, Duration::from_secs(60)));
+        }
+        assert!(!l.hit("overflow", 1, Duration::from_secs(60)));
+        assert!(!l.hit("long", 1, Duration::from_secs(60)));
+        assert_eq!(l.hits.lock().unwrap().len(), MAX_KEYS);
     }
 }

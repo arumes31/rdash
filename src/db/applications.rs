@@ -31,6 +31,22 @@ pub async fn find_by_appid(pool: &SqlitePool, appid: &str) -> sqlx::Result<Optio
         .await
 }
 
+/// True when another row (different `appid`) already owns this `name` or non-null `sha`.
+pub async fn has_conflict<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    a: &Application,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM applications WHERE appid != ?1 \
+         AND (name = ?2 OR (?3 IS NOT NULL AND sha = ?3)))",
+    )
+    .bind(&a.appid)
+    .bind(&a.name)
+    .bind(&a.sha)
+    .fetch_one(db)
+    .await
+}
+
 /// Insert or update by appid (ProcessApps).
 pub async fn upsert<'e>(db: impl sqlx::SqliteExecutor<'e>, a: &Application) -> sqlx::Result<()> {
     sqlx::query(

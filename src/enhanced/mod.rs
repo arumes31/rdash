@@ -7,6 +7,7 @@
 pub mod applist;
 mod npm;
 mod portainer;
+mod rdockr;
 mod speedtest;
 mod tautulli;
 
@@ -25,7 +26,7 @@ use crate::view::php_string;
 /// Every upstream request gives up after this long.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest upstream reply read; a bigger one counts as a failed request.
-const MAX_REPLY: usize = 4 * 1024 * 1024;
+pub(super) const MAX_REPLY: usize = 4 * 1024 * 1024;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -77,6 +78,7 @@ pub static APPS: &[&dyn EnhancedApp] = &[
     &speedtest::SpeedtestTracker,
     &npm::NginxProxyManager,
     &portainer::Portainer,
+    &rdockr::Rdockr,
 ];
 
 pub fn find(appid: &str) -> Option<&'static dyn EnhancedApp> {
@@ -130,6 +132,7 @@ pub struct Upstream {
     cfg: Map<String, Value>,
     client: reqwest::Client,
     origins: Vec<reqwest::Url>,
+    insecure: bool,
 }
 
 /// A finished upstream request (Guzzle with `http_errors => false`).
@@ -153,7 +156,12 @@ impl Upstream {
             cfg,
             client: integration_client(insecure),
             origins: origins.to_vec(),
+            insecure,
         }
+    }
+
+    pub(super) fn is_insecure(&self) -> bool {
+        self.insecure
     }
 
     /// A config value as PHP prints it; empty when missing.
@@ -174,20 +182,23 @@ impl Upstream {
         self.client.request(method, url).timeout(TIMEOUT)
     }
 
+    /// Only http(s) URLs without embedded credentials on an operator-approved exact origin.
+    pub(super) fn permits(&self, url: &reqwest::Url) -> bool {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && self
+                .origins
+                .iter()
+                .any(|origin| origin.origin() == url.origin())
+    }
+
     /// `execute()`: None when the request failed (Heimdall returns null and logs).
     /// Only operator-approved exact origins are fetched; URLs may carry API
     /// keys, so neither the URL nor transport errors are logged.
     pub async fn send(&self, req: reqwest::RequestBuilder) -> Option<Reply> {
         let req = req.build().ok()?;
-        let url = req.url();
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || !self
-                .origins
-                .iter()
-                .any(|origin| origin.origin() == url.origin())
-        {
+        if !self.permits(req.url()) {
             return None;
         }
         let res = self.client.execute(req).await.ok()?;

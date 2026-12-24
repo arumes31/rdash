@@ -332,6 +332,7 @@ async fn non_admin_is_sent_to_the_dashboard() {
         .await
         .unwrap();
     app.post("/userselect/2", "").await;
+    app.refresh_token().await;
     for uri in ["/users", "/users/create", "/users/1/edit"] {
         assert_eq!(app.get(uri).await.location, "/", "{uri}");
     }
@@ -354,6 +355,9 @@ async fn password_user_must_log_in_and_autologin_url_works() {
             .unwrap();
     app.post(&format!("/userselect/{id}"), "").await;
     assert_eq!(app.get("/").await.location, "/login");
+    let body = app.get("/login").await.body;
+    let start = body.find("name=\"_token\" value=\"").unwrap() + 21;
+    app.token = body[start..start + 40].to_string();
     app.post("/login", "password=wrong").await;
     assert_eq!(app.get("/").await.location, "/login");
     assert_eq!(app.post("/login", "password=s3cret-pw").await.location, "/");
@@ -587,4 +591,24 @@ async fn rdash_count(app: &App) -> i64 {
         .fetch_one(&app.db().await)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn system_setting_clear_is_404_and_users_page_handles_empty_fields() {
+    let mut app = App::new().await;
+    assert_eq!(
+        app.get("/settings/clear/1").await.status,
+        StatusCode::NOT_FOUND
+    );
+    // The users page needs a password-authenticated admin; check the empty fields on another user.
+    app.login_admin().await;
+    sqlx::query(
+        "INSERT INTO users (id, username, email, password, autologin) VALUES (2, 'kid', 'k@x.test', '', '')",
+    )
+    .execute(&app.db().await)
+    .await
+    .unwrap();
+    let body = app.get("/users").await.body;
+    assert!(!body.contains("/autologin/"), "{body}");
+    assert!(body.contains(r#"<td><i class="fa fa-times"></i></td>"#));
 }
