@@ -465,22 +465,21 @@ pub async fn session_middleware(
     let mut req = Request::from_parts(parts, body);
     limit.apply(&mut req);
     let mut res = next.run(req.with_limited_body()).await;
-
+    if unmarked && !is_health {
+        res = mark_browser(res);
+    }
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
-    if is_health {
+    if is_health || cookie_raw.as_deref() == Some(now.as_str()) {
         return res;
     }
-    if cookie_raw.as_deref() != Some(now.as_str()) {
-        let cookie = Cookie::build((COOKIE, now))
-            .path("/")
-            .http_only(true)
-            .same_site(SameSite::Lax)
-            .secure(secure)
-            .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
-            .build();
-        res = (jar.add(cookie), res).into_response();
-    }
-    if unmarked { mark_browser(res) } else { res }
+    let cookie = Cookie::build((COOKIE, now))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .secure(secure)
+        .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
+        .build();
+    (jar.add(cookie), res).into_response()
 }
 
 /// Heimdall's `User::currentUser()`: the selected user, else the first public user,

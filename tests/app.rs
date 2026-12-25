@@ -1069,8 +1069,10 @@ async fn cross_site_requests_are_refused_over_plain_http() {
         .collect();
     let strict = cookies.iter().find(|c| c.contains("SameSite=Strict"));
     let strict = strict.expect("a strict cookie").split(';').next().unwrap();
-    let session = app.cookie.take().unwrap();
-    for cookie in ["", session.as_str()] {
+    let session = cookies.iter().find(|c| c.starts_with("rdash_session="));
+    let session = session.unwrap().split(';').next().unwrap();
+    app.cookie = None;
+    for cookie in ["", session] {
         for req in [Request::get("/items/unpin/1"), Request::post("/order")] {
             let res = app.send(browser(req, cookie)).await;
             assert_eq!(res.status, StatusCode::FORBIDDEN, "{cookie}");
@@ -1085,7 +1087,7 @@ async fn cross_site_requests_are_refused_over_plain_http() {
     assert_eq!(res.status, StatusCode::FOUND);
     // Set over HTTPS, the cookie still has to work at the same host's plain-HTTP port.
     let https = Request::get("/login").header("x-forwarded-proto", "https");
-    let res = app.send(browser(https, &session)).await;
+    let res = app.send(browser(https, session)).await;
     let mark = res.headers[header::SET_COOKIE].to_str().unwrap();
     assert!(
         mark.starts_with(strict) && !mark.contains("Secure"),
