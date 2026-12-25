@@ -12,6 +12,7 @@ Heimdall. This page explains the parts that need more than one line.
 - [Availability from ruptime](#availability-from-ruptime)
 - [Enhanced apps (live stats)](#enhanced-apps-live-stats)
 - [Search providers](#search-providers)
+- [Outgoing connections](#outgoing-connections)
 - [Files in /config](#files-in-config)
 
 ## Security notes
@@ -107,6 +108,25 @@ The list of known applications ships with the binary. It is refreshed from
 
 rdash uses Heimdall's default list. To change it, put your own `searchproviders.yaml` in
 `/config/www/`. Edits apply without a restart.
+
+## Outgoing connections
+
+rdash calls these services outside your network:
+
+- `appslist.heimdall.site` for the application list and app icons. The item form also loads icon
+  previews from there, straight from your browser.
+- The search provider's suggestion service, while someone types in the search form and the
+  provider has suggestions. rdash sends the text, not the visitor's address.
+
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` work as usual, except for enhanced apps,
+which are always called directly. To trust a private CA, put its certificate in a directory and
+name that in `SSL_CERT_DIR`. [`.env.example`](../.env.example) lists every variable.
+
+To check that a published image was built by this repository:
+
+```sh
+gh attestation verify oci://ghcr.io/arumes31/rdash:latest --repo arumes31/rdash
+```
 
 ## Files in /config
 

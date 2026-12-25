@@ -14,7 +14,7 @@
 | Outbound HTTP | reqwest 0.13 with rustls (ring), SSRF-guarded fetches for lookups |
 | Frontend | Heimdall's compiled Vite bundle and translations, embedded with rust-embed; the launcher is plain JS and CSS (`assets/public/launcher`) |
 | Container | Static musl build (cargo-chef), `gcr.io/distroless/static-debian13:nonroot` |
-| CI | GitHub Actions: fmt, clippy, tests, docs, MSRV, cargo-deny, cargo-machete, CodeQL, multi-arch Docker |
+| CI | GitHub Actions: fmt, clippy, tests, docs, MSRV, cargo-deny, cargo-machete, CodeQL, multi-arch Docker with Trivy and build attestation |
 
 ## Project architecture
 
@@ -76,8 +76,8 @@ docs/                 configuration, migration, PLAN.md (ADRs), logo and screens
    Docker build for both architectures.
 3. PRs are reviewed by CodeRabbit (or an equivalent independent review). Blocking findings are
    fixed before merging.
-4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest`; `v*` tags publish versioned
-   images.
+4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest` and `edge`; `v*` tags publish
+   versioned images. Trivy scans each image first, and a critical vulnerability stops the publish.
 
 ```sh
 cargo build --release                      # target/release/rdash
