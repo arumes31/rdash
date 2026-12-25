@@ -373,8 +373,10 @@ pub async fn session_middleware(
         }
         let limit = if small {
             SMALL_FORM as usize
-        } else {
+        } else if crate::uploads::media_type(&parts.headers) == "multipart/form-data" {
             FORM_LIMIT
+        } else {
+            crate::uploads::MAX_FIELDS
         };
         // A client trickling its body must not hold a slot for ever.
         let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, limit));

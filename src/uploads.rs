@@ -20,6 +20,8 @@ use crate::config::Config;
 pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
 /// Request body limit for routes that take uploads (image plus form fields).
 pub const MAX_BODY: usize = MAX_IMAGE + 1024 * 1024;
+/// Largest body without files: parsed into fields it can take 40 times its size in memory.
+pub const MAX_FIELDS: usize = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Request input: Laravel's `$request->all()` for urlencoded, multipart and JSON
@@ -139,6 +141,9 @@ pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
         .unwrap_or("");
     let mt = media_type(headers);
     let mut input = Input::default();
+    if mt != "multipart/form-data" && body.len() > MAX_FIELDS {
+        return input;
+    }
     if mt == "application/json" {
         if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
             input.map = m;

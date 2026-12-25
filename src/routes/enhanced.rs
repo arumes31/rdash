@@ -2,7 +2,7 @@
 //! GET /get_stats/{id}, GET /check_app_list, GET /single/{appid}, GET /view/{name_view}.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,6 +25,8 @@ pub fn routes() -> Router<AppState> {
         .route("/check_app_list", get(check_app_list))
         .route("/single/{appid}", get(single))
         .route("/view/{name_view}", get(view_form))
+        // Only small forms and JSON objects come here; parsed, a body takes 40 times its size.
+        .layer(DefaultBodyLimit::max(64 * 1024))
 }
 
 #[derive(Serialize)]
