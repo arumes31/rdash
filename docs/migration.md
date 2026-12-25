@@ -13,7 +13,7 @@ stay as they are.
 
    ```sh
    docker compose down
-   tar czf heimdall-config-$(date +%F).tar.gz ./config
+   (umask 077; tar czf heimdall-config-$(date +%F).tar.gz ./config)   # holds passwords and API keys
    ```
 
 2. **Make the directory writable for rdash.** linuxserver's `PUID` and `PGID` are not used. Set

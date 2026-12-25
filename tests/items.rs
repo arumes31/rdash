@@ -1204,17 +1204,13 @@ async fn large_bodies_without_files_are_not_parsed() {
     for (content_type, body) in [
         ("application/json", &json),
         ("application/x-www-form-urlencoded", &form),
+        // Read by the handler, not by the session layer; without a boundary it is no upload.
+        ("text/plain", &form),
+        ("multipart/form-data", &form),
     ] {
         let res = app.send(post("/order", content_type, body)).await;
         assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{content_type}");
     }
-    // The session layer does not read other types; the handler must not parse them either.
-    app.send(post("/order", "text/plain", &form)).await;
-    let order: i64 = sqlx::query_scalar("SELECT \"order\" FROM items WHERE id = 1")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(order, 1);
     let res = app
         .send(post(
             "/appload",

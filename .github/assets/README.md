@@ -31,6 +31,7 @@ The screenshots are in [`docs/assets/screenshots`](../../docs/assets/screenshots
   nested `<svg x="44" y="54">`. Then render the PNG again:
 
   ```sh
+  cd .github/assets
   chrome --headless=new --force-prefers-reduced-motion --force-device-scale-factor=2 \
     --window-size=1200,380 --default-background-color=00000000 \
     --screenshot=banner-dark.png banner-dark.svg

@@ -78,6 +78,15 @@ pub fn media_type(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
+/// The largest body the request may have: only an upload that can be read as one may be large.
+pub fn body_limit(headers: &HeaderMap) -> usize {
+    let upload = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| multer::parse_boundary(ct).is_ok());
+    if upload { MAX_BODY } else { MAX_FIELDS }
+}
+
 /// Reads only `_method` and `_token` for session middleware, skipping multipart file payloads.
 pub async fn read_form_controls(
     headers: &HeaderMap,
@@ -141,9 +150,6 @@ pub async fn read_input(headers: &HeaderMap, body: &[u8]) -> Input {
         .unwrap_or("");
     let mt = media_type(headers);
     let mut input = Input::default();
-    if mt != "multipart/form-data" && body.len() > MAX_FIELDS {
-        return input;
-    }
     if mt == "application/json" {
         if let Ok(Value::Object(m)) = serde_json::from_slice(body) {
             input.map = m;

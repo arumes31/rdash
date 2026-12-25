@@ -11,13 +11,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::Router;
 use axum::body::{Body, HttpBody};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{RequestExt, Router};
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use axum_extra::extract::{CookieJar, PrivateCookieJar};
 use serde::{Deserialize, Serialize};
@@ -84,9 +84,6 @@ fn cross_site_mutation(parts: &Parts) -> bool {
         }
 }
 
-/// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
-/// legitimate body (an upload).
-const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
 /// Large form bodies buffered at the same time (up to ~11 MB each); others wait for a slot. Only
 /// visitors who may use the dashboard get one, or stalled strangers would block every upload.
 static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -96,7 +93,7 @@ const SMALL_FORM: u64 = 64 * 1024;
 /// Reads a refused upload to its end without keeping it: a browser shows the answer only after it
 /// sent everything, and reports a connection closed before that as a network error.
 async fn discard(mut body: Body) {
-    let mut left = FORM_LIMIT;
+    let mut left = crate::uploads::MAX_BODY;
     let read = async {
         while let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
             match left.checked_sub(frame.data_ref().map_or(0, |d| d.len())) {
@@ -414,10 +411,8 @@ pub async fn session_middleware(
         }
         let limit = if small {
             SMALL_FORM as usize
-        } else if crate::uploads::media_type(&parts.headers) == "multipart/form-data" {
-            FORM_LIMIT
         } else {
-            crate::uploads::MAX_FIELDS
+            crate::uploads::body_limit(&parts.headers)
         };
         // A client trickling its body must not hold a slot for ever.
         let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, limit));
@@ -464,7 +459,12 @@ pub async fn session_middleware(
     }
 
     let is_health = parts.uri.path() == "/health";
-    let mut res = next.run(Request::from_parts(parts, body)).await;
+    // The handler reads PUT, PATCH and other content types itself. Refused here, a large body cannot
+    // look like a form with empty fields. Routes may lower the limit.
+    let limit = DefaultBodyLimit::max(crate::uploads::body_limit(&parts.headers));
+    let mut req = Request::from_parts(parts, body);
+    limit.apply(&mut req);
+    let mut res = next.run(req.with_limited_body()).await;
 
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
     if is_health {

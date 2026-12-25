@@ -420,6 +420,18 @@ async fn settings_round_trip_into_setting_user() {
     // User text is shown as text; the system support links stay links.
     assert!(list.contains("seed&lt;1") && !list.contains("seed<1"));
     assert!(list.contains(r#"<a rel="noopener" target="_blank" href="https://discord.gg/"#));
+    // A body over the limit is refused, not read as an empty value that clears the setting.
+    let patch = Request::patch("/settings/edit/13")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("x-csrf-token", &app.token)
+        .body(Body::from(format!(
+            "value=x&pad={}",
+            "a".repeat(2 * 1024 * 1024)
+        )))
+        .unwrap();
+    let res = app.send(patch).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(app.uservalue(13).await.as_deref(), Some("seed<1"));
     // Textareas are escaped once, by the template.
     app.post("/settings/edit/11", "_method=PATCH&value=a+%3E+b+%26%26+c")
         .await;

@@ -116,7 +116,8 @@ Every tag has `linux/amd64` and `linux/arm64`.
 
 ```sh
 docker compose stop
-docker run --rm --volumes-from rdash -v "$PWD:/backup" alpine tar czf /backup/rdash-config.tar.gz /config
+docker run --rm --volumes-from rdash -v "$PWD:/backup" alpine \
+  sh -c 'umask 077; tar czf /backup/rdash-config.tar.gz /config'   # holds passwords and keys
 docker compose pull && docker compose up -d
 ```
 
@@ -155,7 +156,7 @@ First stop Heimdall, back up, and give the directory to the user rdash runs as:
 
 ```sh
 docker compose down
-tar czf heimdall-config.tar.gz ./config
+(umask 077; tar czf heimdall-config.tar.gz ./config)   # holds passwords and API keys
 sudo chown -R 1000:1000 ./config
 ```
 
