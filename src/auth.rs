@@ -615,8 +615,8 @@ struct LoginForm {
     password: Option<String>,
 }
 
-/// `RDASH_TRUSTED_PROXIES`: comma-separated IPs/CIDRs (or `*`) whose `X-Forwarded-For`
-/// is believed. Unset: the peer address is the client (no header is trusted).
+/// `RDASH_TRUSTED_PROXIES`: comma-separated IPs/CIDRs (or `*`, any direct peer) whose
+/// `X-Forwarded-For` is believed. Unset: the peer address is the client (no header is trusted).
 static TRUSTED_PROXIES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
     std::env::var("RDASH_TRUSTED_PROXIES")
         .unwrap_or_default()
@@ -671,10 +671,16 @@ pub(crate) fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
 }
 
 fn client_ip_with(peer: IpAddr, headers: &HeaderMap, trusted: &[String]) -> IpAddr {
-    let is_trusted = |ip: IpAddr| trusted.iter().any(|n| in_net(ip, n));
-    if !is_trusted(peer) {
+    if !trusted.iter().any(|n| in_net(peer, n)) {
         return peer;
     }
+    // As in Laravel, `*` (or `/0`) trusts whoever connects, not the header's entries: with every
+    // entry trusted the walk would end at the left-most one, which the client writes itself.
+    let is_trusted = |ip: IpAddr| {
+        trusted
+            .iter()
+            .any(|n| n != "*" && !n.ends_with("/0") && in_net(ip, n))
+    };
     let hops: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -857,6 +863,11 @@ mod tests {
         assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &trusted), ip("1.2.3.4"));
         // Nothing trusted (the default): always the peer.
         assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &[]), ip("10.1.2.3"));
+        // `*` (or `/0`) trusts whoever connects, never the entries a client can put in the header.
+        for any in ["*", "0.0.0.0/0"] {
+            let any = [any.to_string()];
+            assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &any), ip("10.0.0.2"));
+        }
         assert!(in_net(ip("::ffff:10.9.9.9"), "10.0.0.0/8"));
         assert!(in_net(ip("::1"), "::1"));
         assert!(!in_net(ip("11.0.0.1"), "10.0.0.0/8"));
