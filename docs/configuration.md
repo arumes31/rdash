@@ -39,7 +39,7 @@ Heimdall. This page explains the parts that need more than one line.
   that reach your apps are rate limited, and every response is protected against framing.
 - **`ALLOW_INTERNAL_REQUESTS=true`** lets website lookup and icon downloads fetch private and LAN
   addresses, also with self-signed certificates. It does not give enhanced apps network access.
-  With a passwordless user, every visitor can use it to read pages in your network.
+  With a passwordless user, every visitor can use both to reach your network.
 - **The container** runs as UID 1000 in an image without a shell. The published images carry an
   SBOM and provenance attestations.
 
@@ -134,7 +134,7 @@ gh attestation verify oci://ghcr.io/arumes31/rdash:latest --repo arumes31/rdash
 
 | Path | What |
 |---|---|
-| `www/app.sqlite` | Heimdall's database. It holds password hashes and, in plain text, app credentials. A new one is readable by its owner only |
+| `www/app.sqlite` | Heimdall's database. It holds password hashes and, in plain text, app credentials. A new one is readable by its owner only; for an older one, run `chmod 600` on it |
 | `www/icons`, `www/backgrounds`, `www/avatars` | Uploads |
 | `www/searchproviders.yaml` | Optional list of search providers |
 | `rdash.key` | Key of the session cookies. Deleting it ends all logins |

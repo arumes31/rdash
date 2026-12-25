@@ -47,7 +47,8 @@ Amended: logins expire 30 days after they were made, checked on the server, and 
 every login of that user through `/config/revoked-sessions.json` (the database stays untouched).
 A new database gets an admin password (`RDASH_ADMIN_PASSWORD`, else a random one in
 `/config/initial-admin-password`). GETs that change data refuse cross-site requests
-(`Sec-Fetch-Site`), since the CSRF token cannot guard them.
+(`Sec-Fetch-Site`, or a `SameSite=Strict` cookie on plain HTTP, where browsers do not send that
+header), since the CSRF token cannot guard them.
 
 **ADR-006 Enhanced apps.** Heimdall runs downloaded PHP classes for live stats; Rust cannot.
 Implement a native `EnhancedApp` trait and port the apps in use: Tautulli, Speedtest Tracker,
