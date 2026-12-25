@@ -35,10 +35,11 @@ Heimdall. This page explains the parts that need more than one line.
   and address.
 - **Stored app credentials** (any `password`, `token`, `secret` or `*key` field) are never sent to
   the browser and stay with the host they were saved for.
-- **Other sites** cannot start data-changing requests, calls that reach your apps are rate
-  limited, and every response is protected against framing.
+- **Other sites** cannot start data-changing requests, also when rdash runs on plain HTTP. Calls
+  that reach your apps are rate limited, and every response is protected against framing.
 - **`ALLOW_INTERNAL_REQUESTS=true`** lets website lookup and icon downloads fetch private and LAN
   addresses, also with self-signed certificates. It does not give enhanced apps network access.
+  With a passwordless user, every visitor can use it to read pages in your network.
 - **The container** runs as UID 1000 in an image without a shell. The published images carry an
   SBOM and provenance attestations.
 
@@ -53,8 +54,9 @@ rdash speaks plain HTTP only, so terminate TLS in the proxy.
   but no CORS header.
 - **Set `RDASH_TRUSTED_PROXIES`** to the proxy's address, for example `172.16.0.0/12` for a proxy
   in another Docker network. Its `X-Forwarded-For` then names the client for the login and
-  autocomplete limits. Without it, every visitor shares one login limit. Use `*` only if nothing
-  but the proxy can reach rdash.
+  autocomplete limits. Without it, every visitor shares one login limit. `*` trusts whoever
+  connects, but only the last address in the header: use it only if nothing but the proxy can
+  reach rdash, and list the addresses instead when there are several proxies in a row.
 
 ## Launcher dashboard (default)
 
@@ -132,7 +134,7 @@ gh attestation verify oci://ghcr.io/arumes31/rdash:latest --repo arumes31/rdash
 
 | Path | What |
 |---|---|
-| `www/app.sqlite` | Heimdall's database |
+| `www/app.sqlite` | Heimdall's database. It holds password hashes and, in plain text, app credentials. A new one is readable by its owner only |
 | `www/icons`, `www/backgrounds`, `www/avatars` | Uploads |
 | `www/searchproviders.yaml` | Optional list of search providers |
 | `rdash.key` | Key of the session cookies. Deleting it ends all logins |

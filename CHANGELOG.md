@@ -48,6 +48,11 @@ There is no release yet. This is everything since the first commit on 2026-12-08
   and need a password sign-in ([#24](https://github.com/arumes31/rdash/pull/24)).
 - Only a signed-in admin can change shared items. Custom JavaScript is off unless
   `RDASH_ALLOW_ADMIN_JS=true` ([#24](https://github.com/arumes31/rdash/pull/24)).
+- `RDASH_TRUSTED_PROXIES=*` trusts only the proxy that connects. Before, clients could write their
+  own address and avoid the login limit.
+- Requests that other sites start are refused on plain HTTP too, an invalid autologin link no
+  longer logs you out, strangers cannot block uploads, and a new database file is readable by its
+  owner only.
 - Stricter session, upload and outgoing-request checks
   ([#26](https://github.com/arumes31/rdash/pull/26)).
 
