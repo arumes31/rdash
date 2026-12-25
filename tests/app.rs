@@ -1027,3 +1027,45 @@ async fn strangers_cannot_hold_the_upload_slots() {
     let res = app.post_form("/items", &form).await;
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+/// Browsers send no `Sec-Fetch-Site` to a plain-HTTP address (`http://nas.lan:8080`), and a link
+/// with `rel=noreferrer` has no Referer either: only the SameSite=Strict cookie tells them apart.
+#[tokio::test]
+async fn cross_site_requests_are_refused_over_plain_http() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "One", "#000", "").await;
+    let browser = |req: axum::http::request::Builder, cookie: &str| {
+        let req = req.header(header::USER_AGENT, "Mozilla/5.0 (X11; Linux x86_64)");
+        let req = match cookie {
+            "" => req,
+            c => req.header(header::COOKIE, c),
+        };
+        req.body(Body::from("order%5B%5D=1")).unwrap()
+    };
+    let page = app.send(browser(Request::get("/"), "")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let cookies: Vec<&str> = page
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .collect();
+    let strict = cookies.iter().find(|c| c.contains("SameSite=Strict"));
+    let strict = strict.expect("a strict cookie").split(';').next().unwrap();
+    let session = app.cookie.take().unwrap();
+    for cookie in ["", session.as_str()] {
+        for req in [Request::get("/items/unpin/1"), Request::post("/order")] {
+            let res = app.send(browser(req, cookie)).await;
+            assert_eq!(res.status, StatusCode::FORBIDDEN, "{cookie}");
+            app.cookie = None;
+        }
+    }
+    let both = format!("{session}; {strict}");
+    let res = app
+        .send(browser(Request::get("/items/unpin/1"), &both))
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    // Scripts (curl) are not browsers another site can drive.
+    app.cookie = None;
+    assert_eq!(app.get("/items/unpin/1").await.status, StatusCode::FOUND);
+}

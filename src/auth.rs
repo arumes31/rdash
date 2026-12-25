@@ -16,8 +16,8 @@ use axum::http::{HeaderMap, Method, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum_extra::extract::PrivateCookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
+use axum_extra::extract::{CookieJar, PrivateCookieJar};
 use serde::{Deserialize, Serialize};
 
 use crate::db::users::{self, User};
@@ -25,13 +25,15 @@ use crate::state::AppState;
 use crate::view::{self, AppError, Page};
 
 const COOKIE: &str = "rdash_session";
+/// A cookie with SameSite=Strict: browsers leave it out of every request another site started.
+const SAME_SITE_COOKIE: &str = "rdash_same_site";
 /// POST routes Heimdall excludes from CSRF checks (bootstrap/app.php). Kept: Heimdall's
 /// bundled JS posts to them without a token (no ajaxSetup header); the session cookie is
 /// SameSite=Lax, so a cross-site POST arrives without a session anyway.
 const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
 /// GET routes that change data (Heimdall's links and its bundled JS use GET for them). The CSRF token
-/// cannot guard a GET, so a request another site started (`Sec-Fetch-Site` other than same-origin or
-/// none) is refused; SameSite=Lax would still send the session on a cross-site link.
+/// cannot guard a GET, so a request another site started is refused ([`cross_site_mutation`]);
+/// SameSite=Lax would still send the session on a cross-site link.
 const MUTATING_GET: &[&str] = &[
     "/settings/clear/",
     "/items/pin/",
@@ -43,17 +45,28 @@ const MUTATING_GET: &[&str] = &[
     "/check_app_list",
 ];
 
+/// A browser that did not send [`SAME_SITE_COOKIE`]: its first visit, or another site's request.
+/// Scripts (curl) are not meant: no site can make them send a request.
+fn unmarked_browser(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::USER_AGENT)
+        .is_some_and(|ua| ua.as_bytes().starts_with(b"Mozilla/"))
+        && CookieJar::from_headers(headers)
+            .get(SAME_SITE_COOKIE)
+            .is_none()
+}
+
 /// A request another site started to a route the CSRF token does not guard: a [`MUTATING_GET`]
 /// route, or a [`CSRF_EXEMPT`] POST (reachable cross-site for a passwordless, cookie-less user).
 fn cross_site_mutation(parts: &Parts) -> bool {
-    let site = parts
-        .headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("none");
     let path = parts.uri.path();
-    !matches!(site, "same-origin" | "none")
-        && (MUTATING_GET.iter().any(|p| path.starts_with(p)) || CSRF_EXEMPT.contains(&path))
+    (MUTATING_GET.iter().any(|p| path.starts_with(p)) || CSRF_EXEMPT.contains(&path))
+        && match parts.headers.get("sec-fetch-site") {
+            Some(site) => !matches!(site.as_bytes(), b"same-origin" | b"none"),
+            // Browsers do not send it to a plain-HTTP address. Referer is no substitute: a link
+            // with `rel=noreferrer` has none.
+            None => unmarked_browser(&parts.headers),
+        }
 }
 
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
@@ -337,6 +350,7 @@ pub async fn session_middleware(
             .headers
             .get("x-forwarded-proto")
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+    let unmarked = unmarked_browser(&parts.headers);
     let session = Session(Arc::new(Mutex::new(data)));
     parts.extensions.insert(session.clone());
     let mut form_token = None;
@@ -405,20 +419,29 @@ pub async fn session_middleware(
     }
 
     let is_health = parts.uri.path() == "/health";
-    let res = next.run(Request::from_parts(parts, body)).await;
+    let mut res = next.run(Request::from_parts(parts, body)).await;
 
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
-    if is_health || cookie_raw.as_deref() == Some(now.as_str()) {
+    if is_health {
         return res;
     }
-    let cookie = Cookie::build((COOKIE, now))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .secure(secure)
-        .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
-        .build();
-    (jar.add(cookie), res).into_response()
+    let cookie = |name, value, same_site| {
+        Cookie::build((name, value))
+            .path("/")
+            .http_only(true)
+            .same_site(same_site)
+            .secure(secure)
+            .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
+            .build()
+    };
+    if cookie_raw.as_deref() != Some(now.as_str()) {
+        res = (jar.add(cookie(COOKIE, now, SameSite::Lax)), res).into_response();
+    }
+    if unmarked {
+        let mark = cookie(SAME_SITE_COOKIE, "1".into(), SameSite::Strict);
+        res = (CookieJar::new().add(mark), res).into_response();
+    }
+    res
 }
 
 /// Heimdall's `User::currentUser()`: the selected user, else the first public user,
