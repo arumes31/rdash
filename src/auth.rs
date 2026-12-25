@@ -802,8 +802,8 @@ async fn autologin(
     session: Session,
     Path(uuid): Path<String>,
 ) -> Result<Response, AppError> {
-    // A long-lived URL must not be sufficient for the administrator role.
-    session.logout();
+    // A long-lived URL must not be sufficient for the administrator role. Without a valid token the
+    // login stays: any site can link here.
     if let Some(user) = users::find_by_autologin(&state.db, &uuid).await?
         && user.id != 1
     {

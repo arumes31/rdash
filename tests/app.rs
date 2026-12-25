@@ -939,3 +939,46 @@ async fn health_ipv4_mapped_loopback_and_no_cookie_on_limit() {
     assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(res.headers.get(header::SET_COOKIE).is_none());
 }
+
+/// Signs in as the admin with [`PHP_HASH`]'s password and returns a fresh CSRF token.
+async fn sign_in(app: &mut App) -> String {
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    let token = app.csrf().await;
+    let res = app
+        .post_form("/login", &format!("_token={token}&password=correct+horse"))
+        .await;
+    assert_eq!(res.location(), "/");
+    let body = app.get("/items/create").await.body;
+    let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+    body[start..start + 40].to_string()
+}
+
+#[tokio::test]
+async fn autologin_link_logs_out_only_for_a_valid_token() {
+    let mut app = App::new().await;
+    sign_in(&mut app).await;
+    sqlx::query(
+        "INSERT INTO users (id, username, email, password, autologin) VALUES (2, 'bob', 'b@x.test', ?, 'uuid-1')",
+    )
+    .bind(PHP_HASH)
+    .execute(&app.db().await)
+    .await
+    .unwrap();
+    let link = |uuid: &str| {
+        Request::get(format!("/autologin/{uuid}"))
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap()
+    };
+    // Any site can open a made-up link: the admin stays signed in.
+    assert_eq!(app.send(link("nope")).await.location(), "/");
+    assert_eq!(app.get("/users").await.status, StatusCode::OK);
+    // A real link opened from another site (a bookmark page, a chat) still switches the login.
+    assert_eq!(app.send(link("uuid-1")).await.location(), "/");
+    assert_eq!(app.get("/items").await.status, StatusCode::OK);
+    assert_eq!(app.get("/users").await.location(), "/");
+}
