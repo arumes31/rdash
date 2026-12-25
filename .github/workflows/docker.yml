@@ -1,7 +1,8 @@
 name: Docker
 
-# Each platform builds natively on its own GitHub-hosted runner (no QEMU), pushes by digest,
-# then one job merges the digests into the multi-arch tags.
+# Each platform builds natively on its own GitHub-hosted runner (no QEMU), pushes by digest and
+# is scanned; then one job merges the digests into the multi-arch tags and attests them.
+# main publishes `latest` and `edge`, a `v*` tag publishes the version tags.
 on:
   push:
     branches: [main]
@@ -19,6 +20,9 @@ concurrency:
 env:
   IMAGE: ghcr.io/${{ github.repository }}
   PUSH: ${{ github.event_name != 'pull_request' }}
+  # The scanner is the official image by digest, not trivy-action: the tags of trivy-action and
+  # setup-trivy were moved to malware in March 2026 (GHSA-69fq-xp46-6x23).
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
   build:
@@ -63,11 +67,25 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
-          outputs: ${{ env.PUSH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
-          provenance: mode=max
-          sbom: true
+          outputs: ${{ env.PUSH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || format('type=docker,dest={0}/image.tar', runner.temp) }}
+          # the docker archive that pull requests scan cannot hold attestations
+          provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.PUSH == 'true' }}
           cache-from: type=gha,scope=${{ env.PAIR }}
           cache-to: type=gha,mode=max,scope=${{ env.PAIR }}
+      - name: Fetch the pushed image for the scan
+        if: env.PUSH == 'true'
+        run: |
+          docker pull --quiet "$IMAGE@$DIGEST"
+          docker save --output "$RUNNER_TEMP/image.tar" "$IMAGE@$DIGEST"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      # Fails on a CRITICAL vulnerability, so the public tags never move to such an image.
+      # The container gets only the archive: no registry login, no Docker socket.
+      - name: Scan for critical vulnerabilities (Trivy)
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$TRIVY_IMAGE" \
+            image --input /image.tar --scanners vuln --severity CRITICAL --exit-code 1 --no-progress
       - name: Export digest
         if: env.PUSH == 'true'
         run: |
@@ -91,6 +109,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # signs the attestation
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -109,6 +129,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=edge
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -121,6 +142,17 @@ jobs:
           for d in *; do refs+=("$IMAGE@sha256:$d"); done
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
       - name: Inspect
-        run: docker buildx imagetools inspect "$IMAGE:$VERSION"
+        id: inspect
+        run: |
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+      # Check it with: gh attestation verify oci://ghcr.io/arumes31/rdash:latest --repo arumes31/rdash
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.inspect.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # for organisations only
