@@ -57,6 +57,9 @@ an app = one Rust module. Credentials in item config are never sent to the brows
 the stored `password` is removed from the config JSON in `/appload` (`appvalue`) and in the
 `/api/item` export; other keys (API keys, usernames) are kept, as in Heimdall, whose forms echo
 them anyway. Upstream replies are read up to 4 MiB.
+Amended: rdockr is the fifth app. Every key named like a secret (`password`, `token`, `secret`,
+`*key`) is removed, not only `password`. Requests need a password sign-in and only reach origins in
+`RDASH_INTEGRATION_ORIGINS`.
 
 **ADR-007 App list.** Like Heimdall, rdash ships the list (`assets/supportedapps.json`,
 Heimdall's bundled `storage/app/supportedapps.json`) and reads apps from it: the item form,

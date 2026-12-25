@@ -45,7 +45,7 @@ flowchart LR
 - **The dashboard** renders server-side. In launcher mode the page carries a JSON island that
   `launcher.js` draws; the script polls `/uptime.json` and `/get_stats/{id}` every 30 seconds.
 
-The design decisions are recorded as ADRs in [docs/PLAN.md](../docs/PLAN.md).
+The design decisions are recorded as ADRs in [docs/PLAN.md](PLAN.md).
 
 ## Project structure
 
@@ -64,7 +64,8 @@ assets/lang/          Heimdall's translations as JSON
 tests/                integration tests against a temp config dir (synthetic data only)
 compat/               HTTP cases recorded from the original Heimdall container
 scripts/              compat record/replay, Heimdall frontend import, app icon rendering
-docs/                 PLAN.md (ADRs), logo, README assets and screenshots
+docs/                 configuration, migration, PLAN.md (ADRs), logo and screenshots
+.github/assets/       README banner and diagrams
 ```
 
 ## Development workflow
