@@ -51,8 +51,9 @@ There is no release yet. This is everything since the first commit on 2026-12-08
 - `RDASH_TRUSTED_PROXIES=*` trusts only the proxy that connects. Before, clients could write their
   own address and avoid the login limit.
 - Requests that other sites start are refused on plain HTTP too, an invalid autologin link no
-  longer logs you out, strangers cannot block uploads or fill the memory with large forms, and a
-  new database file is readable by its owner only.
+  longer logs you out, and a new database file is readable by its owner only.
+- Visitors who may not use the dashboard cannot block uploads, and large forms cannot fill the
+  memory.
 - Stricter session, upload and outgoing-request checks
   ([#26](https://github.com/arumes31/rdash/pull/26)).
 

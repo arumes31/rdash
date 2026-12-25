@@ -101,7 +101,7 @@ Without Compose:
 ```sh
 docker run -d --name rdash --restart unless-stopped \
   -p 8080:80 -v rdash-config:/config ghcr.io/arumes31/rdash:latest
-docker cp rdash:/config/initial-admin-password .
+docker cp rdash:/config/initial-admin-password .   # a few seconds after the start
 ```
 
 | Tag | What you get |

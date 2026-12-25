@@ -77,7 +77,8 @@ docs/                 configuration, migration, PLAN.md (ADRs), logo and screens
 3. PRs are reviewed by CodeRabbit (or an equivalent independent review). Blocking findings are
    fixed before merging.
 4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest` and `edge`; `v*` tags publish
-   versioned images. Trivy scans each image first, and a critical vulnerability stops the publish.
+   versioned images and move `latest`, so remove the `type=raw,value=latest` line from
+   `.github/workflows/docker.yml` with the first release. Trivy scans each image first, and a critical vulnerability stops the publish.
 
 ```sh
 cargo build --release                      # target/release/rdash

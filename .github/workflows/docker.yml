@@ -2,7 +2,8 @@ name: Docker
 
 # Each platform builds natively on its own GitHub-hosted runner (no QEMU), pushes by digest and
 # is scanned; then one job merges the digests into the multi-arch tags and attests them.
-# main publishes `latest` and `edge`, a `v*` tag publishes the version tags.
+# main publishes `latest` and `edge`, a `v*` tag publishes the version tags and moves `latest` too:
+# with the first release, remove `latest` from the main branch (see the metadata step).
 on:
   push:
     branches: [main]
@@ -130,7 +131,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=edge
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable=${{ github.ref_type == 'branch' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}

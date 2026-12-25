@@ -121,7 +121,8 @@ rdash calls these services outside your network:
   provider has suggestions. rdash sends the text, not the visitor's address.
 
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` work as usual, except for enhanced apps,
-which are always called directly. To trust a private CA, put its certificate in a directory and
+which are always called directly, and for website lookup and icon downloads, which use a proxy only
+with `ALLOW_INTERNAL_REQUESTS=true`. To trust a private CA, put its certificate in a directory and
 name that in `SSL_CERT_DIR`. [`.env.example`](../.env.example) lists every variable.
 
 To check that a published image was built by this repository:
