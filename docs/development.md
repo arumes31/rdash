@@ -118,6 +118,6 @@ scripts/compat-replay.sh                   # Heimdall HTTP equivalence (needs Do
   against mock upstreams, import/export and credential handling.
 - **Compatibility replay.** `compat/` holds 46 HTTP cases recorded from the original Heimdall
   container with [rust-anything](https://github.com/erkamyaman/rust-anything) on synthetic fixture
-  databases. All of them replay against rdash
+  databases. rdash matches 43 of them; the other three differ on purpose
   (`RDASH_IMAGE=ghcr.io/arumes31/rdash:latest scripts/compat-replay.sh` for a published image).
   See [compat/README.md](../compat/README.md).
