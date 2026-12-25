@@ -1,0 +1,30 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{rs,html}]
+indent_size = 4
+
+# Ported markup: do not reformat it on save.
+[templates/**]
+trim_trailing_whitespace = false
+
+# Vendored or recorded files stay byte for byte.
+[{assets/public,assets/lang,compat}/**]
+indent_size = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+
+[assets/public/launcher/**]
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{json,svg}]
+insert_final_newline = unset

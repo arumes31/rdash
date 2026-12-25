@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Report it [in private](https://github.com/arumes31/rdash/security/advisories/new) instead.
+        Remove passwords, API keys and real host names from everything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        Expected: ...
+        Instead: ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rdash version
+      description: The image tag and digest (`docker images --digests ghcr.io/arumes31/rdash`), or the commit you built.
+      placeholder: sha-6685b9e
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options:
+        - Docker Compose
+        - docker run
+        - Built from source
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Where does the config directory come from?
+      options:
+        - A new rdash install
+        - linuxserver/heimdall
+    validations:
+      required: true
+  - type: textarea
+    id: compose
+    attributes:
+      label: Compose file or docker run command
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `docker compose logs rdash`. `RUST_LOG=debug` shows more.
+      render: text
+  - type: input
+    id: client
+    attributes:
+      label: Browser and reverse proxy
+      placeholder: Firefox 146, Nginx Proxy Manager
