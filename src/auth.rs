@@ -59,8 +59,8 @@ fn cross_site_mutation(parts: &Parts) -> bool {
 /// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
 /// legitimate body (an upload).
 const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
-/// Large form bodies buffered at the same time (before auth; up to ~11 MB each, so this caps
-/// what anonymous clients can pin at ~45 MB); others wait for a slot.
+/// Large form bodies buffered at the same time (up to ~11 MB each); others wait for a slot. Only
+/// visitors who may use the dashboard get one, or stalled strangers would block every upload.
 static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Bodies declared up to this size (login, settings, ...) skip the slots, so stalled
 /// uploads cannot hold up a login.
@@ -337,6 +337,8 @@ pub async fn session_middleware(
             .headers
             .get("x-forwarded-proto")
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+    let session = Session(Arc::new(Mutex::new(data)));
+    parts.extensions.insert(session.clone());
     let mut form_token = None;
     // Held until the response: caps the memory buffered form bodies can pin at once.
     let mut _slot = None;
@@ -345,7 +347,10 @@ pub async fn session_middleware(
             .headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .is_some_and(|n| n <= SMALL_FORM);
+            .is_some_and(|n| n <= SMALL_FORM)
+            || RequireUser::from_request_parts(&mut parts, &state)
+                .await
+                .is_err();
         if !small {
             match tokio::time::timeout(SLOT_WAIT, FORM_SLOTS.acquire()).await {
                 Ok(permit) => _slot = Some(permit.expect("semaphore is never closed")),
@@ -386,7 +391,7 @@ pub async fn session_middleware(
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         });
-        if !token.is_some_and(|t| ct_eq(t.as_bytes(), data.csrf.as_bytes())) {
+        if !token.is_some_and(|t| ct_eq(t.as_bytes(), session.csrf_token().as_bytes())) {
             return if expects_json(&parts.headers) {
                 (
                     StatusCode::from_u16(419).unwrap(),
@@ -399,11 +404,8 @@ pub async fn session_middleware(
         }
     }
 
-    let session = Session(Arc::new(Mutex::new(data)));
     let is_health = parts.uri.path() == "/health";
-    let mut req = Request::from_parts(parts, body);
-    req.extensions_mut().insert(session.clone());
-    let res = next.run(req).await;
+    let res = next.run(Request::from_parts(parts, body)).await;
 
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
     if is_health || cookie_raw.as_deref() == Some(now.as_str()) {

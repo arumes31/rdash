@@ -996,3 +996,34 @@ async fn new_database_is_private_and_an_existing_one_keeps_its_mode() {
     rdash::build_app(app.dir.path()).await.unwrap();
     assert_eq!(mode(), 0o640);
 }
+
+#[tokio::test]
+async fn strangers_cannot_hold_the_upload_slots() {
+    use tokio::io::AsyncWriteExt;
+    let mut app = App::new().await;
+    let token = sign_in(&mut app).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"POST /items HTTP/1.1\r\nHost: dash.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+              Content-Length: 5000000\r\n\r\na=",
+        )
+        .await
+        .unwrap();
+        stalled.push(s);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let pad = "x".repeat(100_000);
+    let form = format!("_token={token}&title=Up&url=https%3A%2F%2Fup.test&appdescription={pad}");
+    let res = app.post_form("/items", &form).await;
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/"));
+    // A stranger's own large body is refused instead of buffered.
+    app.cookie = None;
+    let res = app.post_form("/items", &form).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
