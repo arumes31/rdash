@@ -95,10 +95,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         assert!(l.hit("short", 1, Duration::from_secs(60)));
         assert!(!l.hit("long", 1, Duration::from_secs(60)));
-        let used = l.hits.lock().unwrap().len();
-        for i in 0..(MAX_KEYS - used) {
-            assert!(l.hit(&format!("k{i}"), 1, Duration::from_secs(60)));
+        // Filled directly up to the last slot: thousands of hit() calls would each scan the whole map.
+        let mut hits = l.hits.lock().unwrap();
+        let live = (Instant::now() + Duration::from_secs(60), 1);
+        for i in 0..(MAX_KEYS - hits.len() - 1) {
+            hits.insert(format!("k{i}"), live);
         }
+        drop(hits);
+        assert!(l.hit("last", 1, Duration::from_secs(60)));
         assert!(!l.hit("overflow", 1, Duration::from_secs(60)));
         assert!(!l.hit("long", 1, Duration::from_secs(60)));
         assert_eq!(l.hits.lock().unwrap().len(), MAX_KEYS);
