@@ -1,0 +1,22 @@
+# rdash on http://localhost:8080
+# The first start writes the password of user admin into the volume. To read it:
+#   docker compose cp rdash:/config/initial-admin-password .
+services:
+  rdash:
+    image: ghcr.io/arumes31/rdash:latest
+    container_name: rdash
+    ports:
+      - "8080:80" # host:container
+    volumes:
+      # Database, uploads and keys. To migrate from Heimdall, use its config directory: ./config:/config
+      - rdash-config:/config
+    # Optional settings, see .env.example
+    env_file:
+      - path: .env
+        required: false
+    healthcheck:
+      test: ["CMD", "/rdash", "healthcheck"] # built in, the image has no shell or curl
+    restart: unless-stopped
+
+volumes:
+  rdash-config:
