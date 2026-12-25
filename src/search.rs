@@ -19,8 +19,6 @@ pub struct Provider {
     #[serde(default)]
     pub name: String,
     pub url: Option<String>,
-    pub method: Option<String>,
-    pub target: Option<String>,
     pub query: Option<String>,
     pub autocomplete: Option<String>,
 }
