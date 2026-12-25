@@ -4,13 +4,15 @@
 
 use anyhow::Context;
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header, request::Parts};
 use axum::middleware::Next;
@@ -46,14 +48,27 @@ const MUTATING_GET: &[&str] = &[
 ];
 
 /// A browser that did not send [`SAME_SITE_COOKIE`]: its first visit, or another site's request.
-/// Scripts (curl) are not meant: no site can make them send a request.
+/// Scripts are not meant, no site can make them send a request: curl, and PowerShell, whose name
+/// follows a browser's `Mozilla/5.0`.
 fn unmarked_browser(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::USER_AGENT)
-        .is_some_and(|ua| ua.as_bytes().starts_with(b"Mozilla/"))
-        && CookieJar::from_headers(headers)
-            .get(SAME_SITE_COOKIE)
-            .is_none()
+    headers.get(header::USER_AGENT).is_some_and(|ua| {
+        let ua = String::from_utf8_lossy(ua.as_bytes());
+        ua.starts_with("Mozilla/") && !ua.contains("PowerShell/")
+    }) && CookieJar::from_headers(headers)
+        .get(SAME_SITE_COOKIE)
+        .is_none()
+}
+
+/// Sets [`SAME_SITE_COOKIE`]. It is no secret and not `Secure`: `https://nas.lan` and
+/// `http://nas.lan:8080` share their cookies, and HTTP could neither send nor replace a secure one.
+fn mark_browser(res: Response) -> Response {
+    let mark = Cookie::build((SAME_SITE_COOKIE, "1"))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .max_age(time::Duration::days(400))
+        .build();
+    (CookieJar::new().add(mark), res).into_response()
 }
 
 /// A request another site started to a route the CSRF token does not guard: a [`MUTATING_GET`]
@@ -78,6 +93,21 @@ static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4)
 /// Bodies declared up to this size (login, settings, ...) skip the slots, so stalled
 /// uploads cannot hold up a login.
 const SMALL_FORM: u64 = 64 * 1024;
+/// Reads a refused upload to its end without keeping it: a browser shows the answer only after it
+/// sent everything, and reports a connection closed before that as a network error.
+async fn discard(mut body: Body) {
+    let mut left = FORM_LIMIT;
+    let read = async {
+        while let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+            match left.checked_sub(frame.data_ref().map_or(0, |d| d.len())) {
+                Some(n) => left = n,
+                None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(FORM_TIMEOUT, read).await;
+}
+
 /// How long a large body waits for a slot before the server answers 503.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Time allowed to send a form body.
@@ -342,29 +372,40 @@ pub async fn session_middleware(
     }
 
     let (mut parts, body) = req.into_parts();
+    let unmarked = unmarked_browser(&parts.headers);
     if cross_site_mutation(&parts) {
-        return (StatusCode::FORBIDDEN, "Cross-site request refused").into_response();
+        let res = (StatusCode::FORBIDDEN, "Cross-site request refused").into_response();
+        // Marked here too, or a page that was open before the cookie existed stays refused.
+        return if unmarked { mark_browser(res) } else { res };
     }
     let secure = parts.uri.scheme_str() == Some("https")
         || parts
             .headers
             .get("x-forwarded-proto")
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
-    let unmarked = unmarked_browser(&parts.headers);
     let session = Session(Arc::new(Mutex::new(data)));
     parts.extensions.insert(session.clone());
     let mut form_token = None;
     // Held until the response: caps the memory buffered form bodies can pin at once.
     let mut _slot = None;
     let body = if parts.method == Method::POST && is_form(&parts.headers) {
-        let small = parts
+        let declared = parts
             .headers
             .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .is_some_and(|n| n <= SMALL_FORM)
-            || RequireUser::from_request_parts(&mut parts, &state)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        let small = declared.is_some_and(|n| n <= SMALL_FORM);
+        // For a stranger's large body: the login page, as when a login ended while a form was open.
+        let mut stranger = None;
+        if !small {
+            stranger = RequireUser::from_request_parts(&mut parts, &state)
                 .await
-                .is_err();
+                .err();
+        }
+        if let Some(login) = stranger.take_if(|_| declared.is_some()) {
+            discard(body).await;
+            return login;
+        }
+        let small = small || stranger.is_some();
         if !small {
             match tokio::time::timeout(SLOT_WAIT, FORM_SLOTS.acquire()).await {
                 Ok(permit) => _slot = Some(permit.expect("semaphore is never closed")),
@@ -382,7 +423,9 @@ pub async fn session_middleware(
         let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, limit));
         let bytes = match read.await {
             Ok(Ok(b)) => b,
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Ok(Err(_)) => {
+                return stranger.unwrap_or_else(|| StatusCode::PAYLOAD_TOO_LARGE.into_response());
+            }
             Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
         };
         let (method, token) = crate::uploads::read_form_controls(&parts.headers, &bytes).await;
@@ -427,23 +470,17 @@ pub async fn session_middleware(
     if is_health {
         return res;
     }
-    let cookie = |name, value, same_site| {
-        Cookie::build((name, value))
+    if cookie_raw.as_deref() != Some(now.as_str()) {
+        let c = Cookie::build((COOKIE, now))
             .path("/")
             .http_only(true)
-            .same_site(same_site)
+            .same_site(SameSite::Lax)
             .secure(secure)
             .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
-            .build()
-    };
-    if cookie_raw.as_deref() != Some(now.as_str()) {
-        res = (jar.add(cookie(COOKIE, now, SameSite::Lax)), res).into_response();
+            .build();
+        res = (jar.add(c), res).into_response();
     }
-    if unmarked {
-        let mark = cookie(SAME_SITE_COOKIE, "1".into(), SameSite::Strict);
-        res = (CookieJar::new().add(mark), res).into_response();
-    }
-    res
+    if unmarked { mark_browser(res) } else { res }
 }
 
 /// Heimdall's `User::currentUser()`: the selected user, else the first public user,

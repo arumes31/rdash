@@ -999,7 +999,7 @@ async fn new_database_is_private_and_an_existing_one_keeps_its_mode() {
 
 #[tokio::test]
 async fn strangers_cannot_hold_the_upload_slots() {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut app = App::new().await;
     let token = sign_in(&mut app).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1022,10 +1022,27 @@ async fn strangers_cannot_hold_the_upload_slots() {
     let form = format!("_token={token}&title=Up&url=https%3A%2F%2Fup.test&appdescription={pad}");
     let res = app.post_form("/items", &form).await;
     assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/"));
-    // A stranger's own large body is refused instead of buffered.
+    // Someone whose login ended while the form was open gets the login page, also when the browser
+    // is still sending the upload.
     app.cookie = None;
     let res = app.post_form("/items", &form).await;
-    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/login"));
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = "POST /items HTTP/1.1\r\nHost: dash.test\r\nConnection: close\r\n\
+                Content-Type: multipart/form-data; boundary=b\r\nContent-Length: 8000000\r\n\r\n";
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(&vec![b'x'; 8_000_000]).await.unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
+    assert!(answer.contains("location: /login"), "{answer}");
+    // Without a Content-Length only the first 64 KB are read.
+    let chunked = Request::post("/items")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let res = app.send(chunked).await;
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/login"));
 }
 
 /// Browsers send no `Sec-Fetch-Site` to a plain-HTTP address (`http://nas.lan:8080`), and a link
@@ -1057,7 +1074,8 @@ async fn cross_site_requests_are_refused_over_plain_http() {
         for req in [Request::get("/items/unpin/1"), Request::post("/order")] {
             let res = app.send(browser(req, cookie)).await;
             assert_eq!(res.status, StatusCode::FORBIDDEN, "{cookie}");
-            app.cookie = None;
+            // The refusal sets the cookie: a page open since before the update works on the next try.
+            assert_eq!(app.cookie.take().as_deref(), Some(strict));
         }
     }
     let both = format!("{session}; {strict}");
@@ -1065,7 +1083,22 @@ async fn cross_site_requests_are_refused_over_plain_http() {
         .send(browser(Request::get("/items/unpin/1"), &both))
         .await;
     assert_eq!(res.status, StatusCode::FOUND);
-    // Scripts (curl) are not browsers another site can drive.
+    // Set over HTTPS, the cookie still has to work at the same host's plain-HTTP port.
+    let https = Request::get("/login").header("x-forwarded-proto", "https");
+    let res = app.send(browser(https, &session)).await;
+    let mark = res.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        mark.starts_with(strict) && !mark.contains("Secure"),
+        "{mark}"
+    );
+    // Scripts (curl, PowerShell) are not browsers another site can drive.
     app.cookie = None;
     assert_eq!(app.get("/items/unpin/1").await.status, StatusCode::FOUND);
+    app.cookie = None;
+    let powershell = Request::get("/items/unpin/1").header(
+        header::USER_AGENT,
+        "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.26200; en-US) PowerShell/7.6.11",
+    );
+    let res = app.send(powershell.body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status, StatusCode::FOUND);
 }
