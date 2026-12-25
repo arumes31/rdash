@@ -993,7 +993,7 @@ async fn new_database_is_private_and_an_existing_one_keeps_its_mode() {
     assert_eq!(mode(), 0o600);
     // Another tool may read a database that is already there: its owner chose the mode.
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
-    rdash::build_app(app.dir.path()).await.unwrap();
+    let _ = rdash::build_app(app.dir.path()).await.unwrap();
     assert_eq!(mode(), 0o640);
 }
 
