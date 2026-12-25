@@ -25,6 +25,14 @@ pub async fn open(db_path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    // Password hashes and app credentials: a new file is owner-only (SQLite gives its journal the
+    // same mode). An existing one keeps the mode its owner chose.
+    #[cfg(unix)]
+    if let Err(e) = crate::write_private(db_path, b"")
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(e).with_context(|| format!("creating {}", db_path.display()));
+    }
     let opts = SqliteConnectOptions::from_str("sqlite://")?
         .filename(db_path)
         .create_if_missing(true)
