@@ -1,16 +1,10 @@
-.git
-.github
-.claude
-target
-compat
-docs
-scripts
-graphify-out
-dev-config
-*.sqlite
-.env
-Dockerfile
-.dockerignore
-# the image's pinned toolchain builds it; the file would make rustup fetch "stable"
-rust-toolchain.toml
-promo
+# Allow-list: only what the image build reads. Local databases, .env files and secrets never
+# reach the builder, and a change to docs, tests or workflows keeps the layer cache.
+# rust-toolchain.toml stays out on purpose: the image's pinned toolchain builds rdash, the
+# file would make rustup fetch "stable".
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!templates
+!assets
