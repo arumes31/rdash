@@ -471,14 +471,14 @@ pub async fn session_middleware(
         return res;
     }
     if cookie_raw.as_deref() != Some(now.as_str()) {
-        let c = Cookie::build((COOKIE, now))
+        let cookie = Cookie::build((COOKIE, now))
             .path("/")
             .http_only(true)
             .same_site(SameSite::Lax)
             .secure(secure)
             .max_age(time::Duration::milliseconds(SESSION_MAX_AGE_MS))
             .build();
-        res = (jar.add(c), res).into_response();
+        res = (jar.add(cookie), res).into_response();
     }
     if unmarked { mark_browser(res) } else { res }
 }

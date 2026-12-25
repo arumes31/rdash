@@ -1034,8 +1034,8 @@ async fn strangers_cannot_hold_the_upload_slots() {
     s.write_all(&vec![b'x'; 8_000_000]).await.unwrap();
     let mut answer = String::new();
     s.read_to_string(&mut answer).await.unwrap();
-    assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
-    assert!(answer.contains("location: /login"), "{answer}");
+    assert!(answer.starts_with("HTTP/1.1 302"));
+    assert!(answer.contains("location: /login"));
     // Without a Content-Length only the first 64 KB are read.
     let chunked = Request::post("/items")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
