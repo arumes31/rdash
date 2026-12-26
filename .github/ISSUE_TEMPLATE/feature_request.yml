@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest an improvement or a new enhanced app
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is missing?
+      description: Describe the problem first, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should rdash do?
+      description: For a new enhanced app, name the app, its API and the numbers to show.
+    validations:
+      required: true
+  - type: dropdown
+    id: heimdall
+    attributes:
+      label: Does Heimdall have this?
+      description: rdash keeps Heimdall's database, routes and page markup, so this matters.
+      options:
+        - "Yes"
+        - "No"
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?

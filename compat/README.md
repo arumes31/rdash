@@ -18,7 +18,7 @@ against rdash with `app replay`. Everything here is synthetic; no real dashboard
 | `<set>/inputs.jsonl` | The requests (`{"name","method","path"}`). |
 | `<set>/rust/app-cases/http/` | The recorded cases: `<case>.toml` (request, status, headers) and `<case>.body`. |
 | `<set>/rust/app-cases/rust-anything.json` | Saved record settings (server command, timeouts, ready probe, normalizers). |
-| `<set>/rust/app-cases/replay-report.md` | Report of the last replay (the original, as committed). |
+| `<set>/rust/app-cases/replay-report.md` | Report of the last replay against rdash. |
 | `ANALYZE.md` | `rust-anything analyze --whole-app` on the Heimdall source. |
 | `tool.Dockerfile` | rust-anything + Docker CLI + sqlite3 + socat; all of this runs in it. |
 | `fixture.Dockerfile` | Bakes a fixture database into a server image (Heimdall or rdash). |
@@ -82,6 +82,15 @@ Recorded as the original does it, so rdash has to match (or the lead edits the c
 - `/health` is `{"status":"ok","items":N,"users":N}`; items counts only live type-0 items.
 - HTML pages (`/`, `/tags`, `/settings`, ...) are recorded with `HEAD`: status and headers only.
   Their markup is held by the DOM-contract integration tests (ADR-009), not by bytes.
+
+Known differences: rdash passes 43 of the 46 cases (open 26/29, locked 17/17), so the replay exits
+with 1. Three cases fail on purpose; any other failure is a regression:
+
+- `get-stats-plain-item`: live stats need a password sign-in
+  ([#24](https://github.com/arumes31/rdash/pull/24)), so a visitor is sent to `/login`.
+- `head-users`: `/users` needs a signed-in admin (#24), also while the admin has no password.
+- `single-speedtest-tracker`: rdash escapes `'` as `\u0027`
+  ([#17](https://github.com/arumes31/rdash/pull/17)). The parsed JSON is the same.
 
 Not covered, and why:
 

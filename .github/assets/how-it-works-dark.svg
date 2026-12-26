@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="t d">
+  <title id="t">How rdash works</title>
+  <desc id="d">Three steps from left to right. One: mount /config, a Heimdall folder or an empty one. Two: start one binary, it reads the data as Heimdall left it. Three: open your apps with status and stats, live.</desc>
+  <style>
+    /* theme: the only difference between the dark and the light file */
+    .sky0{stop-color:#070b16}.sky1{stop-color:#13203a}.sky2{stop-color:#2c4466}.top{stop-opacity:.5}.end{stop-opacity:.2}.title{fill:#f4f6fa}.sub{fill:#d3dcea}.line{stroke:#a9b6c8}.head{fill:#a9b6c8}.node{fill:#16233a}.num{fill:#101a2c}
+    /* shared */
+    .line{fill:none;stroke-width:8;stroke-linecap:round;stroke-dasharray:2 22;animation:flow 4s linear infinite}
+    .live{animation:live 6s ease-in-out infinite}
+    .l2{animation-delay:.5s}.l3{animation-delay:1s}
+    @keyframes flow{to{stroke-dashoffset:-96}}
+    @keyframes live{0%,60%,100%{opacity:1}80%{opacity:.3}}
+    @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+  </style>
+  <defs>
+    <linearGradient id="sky" x1="0" x2="0" y1="0" y2="1">
+      <stop class="sky0" offset="0"/><stop class="sky1" offset=".7"/><stop class="sky2" offset="1"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="390" rx="20" fill="url(#sky)"/>
+  <path class="line" d="M314 120H474"/><path class="head" d="M478 102l24 18-24 18z"/>
+  <path class="line" d="M714 120H874"/><path class="head" d="M878 102l24 18-24 18z"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g transform="translate(120 40)">
+      <rect class="node" width="160" height="160" rx="34"/>
+      <rect width="160" height="160" rx="34" fill="none" stroke="#3b82f6" stroke-width="4"/>
+      <g fill="none" stroke="#3b82f6" stroke-width="9" stroke-linejoin="round"><ellipse cx="80" cy="42" rx="42" ry="16"/><path d="M38 42v76c0 9 19 16 42 16s42-7 42-16V42"/><path d="M38 80c0 9 19 16 42 16s42-7 42-16"/></g>
+      <circle cx="4" cy="4" r="25" fill="#ff8e66"/>
+      <text class="num" x="4" y="16" font-size="34" font-weight="700">1</text>
+      <text class="title" x="80" y="226" font-size="42" font-weight="700">Mount /config</text>
+      <text class="sub" x="80" y="274" font-size="36">a Heimdall folder</text>
+      <text class="sub" x="80" y="316" font-size="36">or an empty one</text>
+    </g>
+    <g transform="translate(520 40)">
+      <rect class="node" width="160" height="160" rx="34"/>
+      <rect width="160" height="160" rx="34" fill="none" stroke="#e0532f" stroke-width="4"/>
+      <svg x="14" y="14" width="132" height="132" viewBox="-190 -30 380 380"><path d="M40 104C64 70 112 80 134 22M90 74L80 18M112 62L172 52" transform="scale(1 1)" fill="none" stroke="#101a2c" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/><path d="M40 104C64 70 112 80 134 22M90 74L80 18M112 62L172 52" transform="scale(-1 1)" fill="none" stroke="#101a2c" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/><path d="M40 104C64 70 112 80 134 22M90 74L80 18M112 62L172 52" transform="scale(1 1)" fill="none" stroke="#ff8e66" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/><path d="M40 104C64 70 112 80 134 22M90 74L80 18M112 62L172 52" transform="scale(-1 1)" fill="none" stroke="#ff8e66" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/><path d="M54.9 128.4Q52 122 58.9 120.7L147 104.5Q150 104 149.2 106.9L137.8 149.2Q136 156 129.2 157.5L80.8 168.5Q74 170 71.1 163.6ZM-54.9 128.4Q-52 122 -58.9 120.7L-147 104.5Q-150 104 -149.2 106.9L-137.8 149.2Q-136 156 -129.2 157.5L-80.8 168.5Q-74 170 -71.1 163.6Z" fill="#a3b1c4" stroke="#101a2c" stroke-width="12" stroke-linejoin="round"/><path d="M-7 88.5Q0 88 7 88.5L47 91.5Q54 92 57.9 97.8L86.1 140.2Q90 146 87.7 152.6L68.3 207.4Q66 214 64.7 220.9L53.3 283.1Q52 290 45.2 291.8L6.8 302.2Q0 304 -6.8 302.2L-45.2 291.8Q-52 290 -53.3 283.1L-64.7 220.9Q-66 214 -68.3 207.4L-87.7 152.6Q-90 146 -86.1 140.2L-57.9 97.8Q-54 92 -47 91.5Z" fill="#a3b1c4" stroke="#101a2c" stroke-width="12" stroke-linejoin="round"/><path d="M-6.6 100.4Q0 98 6.6 100.4L15.4 103.6Q22 106 21.6 113L17.4 183Q17 190 12.5 195.3L4.5 204.7Q0 210 -4.5 204.7L-12.5 195.3Q-17 190 -17.4 183L-21.6 113Q-22 106 -15.4 103.6Z" fill="#d6dfea"/><path d="M20.8 183.1Q18 182 20.5 180.4L77.5 143.6Q80 142 79.1 144.8L69.9 172.3Q68 178 62.4 180.2L43.6 187.8Q38 190 32.4 187.8ZM-20.8 183.1Q-18 182 -20.5 180.4L-77.5 143.6Q-80 142 -79.1 144.8L-69.9 172.3Q-68 178 -62.4 180.2L-43.6 187.8Q-38 190 -32.4 187.8Z" fill="#ff8e66" stroke="#101a2c" stroke-width="9" stroke-linejoin="round"/><path d="M-6.6 208.3Q0 206 6.6 208.3L27.4 215.7Q34 218 35.7 224.8L42.3 251.2Q44 258 41.5 264.6L34.5 283.4Q32 290 25.1 291.1L6.9 293.9Q0 295 -6.9 293.9L-25.1 291.1Q-32 290 -34.5 283.4L-41.5 264.6Q-44 258 -42.3 251.2L-35.7 224.8Q-34 218 -27.4 215.7Z" fill="#ffffff"/><path d="M-7 238.5Q0 238 7 238.5L23 239.5Q30 240 27.2 246.4L20.8 261.6Q18 268 11.2 269.5L6.8 270.5Q0 272 -6.8 270.5L-11.2 269.5Q-18 268 -20.8 261.6L-27.2 246.4Q-30 240 -23 239.5Z" fill="#101a2c"/></svg>
+      <circle cx="4" cy="4" r="25" fill="#ff8e66"/>
+      <text class="num" x="4" y="16" font-size="34" font-weight="700">2</text>
+      <text class="title" x="80" y="226" font-size="42" font-weight="700">Start one binary</text>
+      <text class="sub" x="80" y="274" font-size="36">it reads the data</text>
+      <text class="sub" x="80" y="316" font-size="36">as Heimdall left it</text>
+    </g>
+    <g transform="translate(920 40)">
+      <rect class="node" width="160" height="160" rx="34"/>
+      <rect width="160" height="160" rx="34" fill="none" stroke="#14b8a6" stroke-width="4"/>
+      <g fill="#14b8a6"><rect x="24" y="30" width="50" height="44" rx="10"/><rect x="86" y="30" width="50" height="44" rx="10"/><rect x="24" y="86" width="50" height="44" rx="10"/><rect x="86" y="86" width="50" height="44" rx="10" fill="#ef4444"/></g><g fill="#fff"><circle class="live" cx="63" cy="41" r="5"/><circle class="live l2" cx="125" cy="41" r="5"/><circle class="live l3" cx="63" cy="97" r="5"/><circle cx="125" cy="97" r="5"/></g>
+      <circle cx="4" cy="4" r="25" fill="#ff8e66"/>
+      <text class="num" x="4" y="16" font-size="34" font-weight="700">3</text>
+      <text class="title" x="80" y="226" font-size="42" font-weight="700">Open your apps</text>
+      <text class="sub" x="80" y="274" font-size="36">with status and</text>
+      <text class="sub" x="80" y="316" font-size="36">stats, live</text>
+    </g>
+  </g>
+</svg>

@@ -1,248 +1,246 @@
 <h1 align="center">
   <picture>
-    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset="docs/assets/rdash-hero-dark.svg?v=4">
-    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset="docs/assets/rdash-hero-light.svg?v=4">
-    <img src="docs/assets/rdash-hero-dark.png?v=4" width="100%" alt="rdash logo, a stag in a Rust-orange gear: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
+    <source type="image/svg+xml" media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <source type="image/svg+xml" media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
+    <img src=".github/assets/banner-dark.png" width="100%" alt="rdash logo, a stag in a Rust-orange gear: the Heimdall application dashboard as one static Rust binary, shown next to its dashboard of apps with their uptime">
   </picture>
 </h1>
 
-<p align="center">
-  <a href="https://github.com/arumes31/rdash/actions/workflows/ci.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/arumes31/rdash/actions/workflows/docker.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/docker.yml/badge.svg?branch=main" alt="Docker build status"></a>
-  <a href="https://github.com/arumes31/rdash/actions/workflows/codeql.yml"><img src="https://github.com/arumes31/rdash/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL status"></a>
-  <a href="https://github.com/arumes31/rdash/pkgs/container/rdash"><img src="https://img.shields.io/badge/image-ghcr.io%2Farumes31%2Frdash-2f313a?logo=docker&logoColor=white" alt="Container image on GHCR"></a>
-  <img src="https://img.shields.io/badge/rust-1.94%2B%20·%20edition%202024-ce422b?logo=rust&logoColor=white" alt="Rust 1.94 or newer, edition 2024">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ce422b" alt="MIT license"></a>
-</p>
+<div align="center">
 
-<p align="center">
-  <img src="docs/assets/screenshots/launcher.webp" width="100%" alt="rdash launcher dashboard: 35 demo apps as glass cards in seven categories over two columns, a head with clock, 99.25% online and the up, down and unmonitored counts, two cards marked down in red">
-</p>
+**Swap the Heimdall container image. Keep your dashboard and your data.**
 
-**rdash** is [Heimdall](https://github.com/linuxserver/Heimdall), the application dashboard,
-rebuilt in Rust. It is a drop-in replacement for the `lscr.io/linuxserver/heimdall` container: it
-uses the same `/config` volume, the same SQLite database, the same uploaded icons and the same
-routes and page markup. On top of that it draws your apps as a live launcher of glass cards, with
-up/down status and uptime from [ruptime](https://github.com/arumes31/ruptime).
+[Quick start](#quick-start) · [Migrate from Heimdall](#migrating-from-linuxserverheimdall) · [Docs](#documentation) · [Changelog](CHANGELOG.md) · [Container image][ghcr] · [Issues][issues]
 
-It ships as one static binary in a distroless image of about 23 MB (amd64 and arm64), with no PHP,
-nginx or s6.
+[![MSRV][badge-msrv]](Cargo.toml) [![CI status][badge-ci]][ci] [![MIT license][badge-license]](LICENSE) [![Container image on GHCR][badge-ghcr]][ghcr] [![GitHub stars][badge-stars]](#star-history)
 
-<sub>Screenshots use synthetic demo data: `example.com` hosts, a mocked ruptime and app icons from
-Heimdall's app list.</sub>
+<img src="docs/assets/screenshots/launcher.webp" width="100%" alt="rdash launcher dashboard: 35 demo apps as glass cards in seven categories over two columns, a head with clock, 99.25% online and the up, down and unmonitored counts, two cards marked down in red">
+
+<sub>Screenshots use synthetic demo data: `example.com` hosts, a mocked ruptime and icons from Heimdall's app list.</sub>
+
+</div>
 
 <details>
 <summary>Contents</summary>
 
-[Features](#key-features) · [Getting started](#getting-started) · [Migrate from Heimdall](#migrating-from-linuxserverheimdall) · [Configuration](#configuration) · [Documentation](#documentation) · [License](#license)
+[Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Installation](#installation) · [Migrating from linuxserver/heimdall](#migrating-from-linuxserverheimdall) · [Configuration](#configuration) · [Documentation](#documentation) · [Contributing](#contributing) · [Community and support](#community-and-support) · [License](#license)
 
 </details>
 
-## Key features
+## Features
 
-- **Everything Heimdall's dashboard does.** Tiles, tags (as folders, tags or categories),
-  pinning and drag-and-drop order, search providers, background images, custom CSS/JS, multiple
-  users with optional passwords, a public front page, autologin links, import/export and all of
-  Heimdall's languages. The default dashboard is a launcher; set `RDASH_LAYOUT=tiles` for
-  Heimdall's original tile layout.
-- **Your existing data, untouched.** rdash reads and writes Heimdall's `app.sqlite` as it is: no
-  schema changes, no migrations. You can switch back at any time.
-- **Live stats** for the [enhanced apps](#enhanced-apps), built into rdash instead of downloaded
-  as PHP classes.
-- **Hardened defaults:**
-  - A new install gets an admin password.
-  - Logins expire on the server, and logout ends them in every browser.
-  - New passwords need at least 8 characters.
-  - Stored app credentials (any `password`, `token`, `secret` or `*key` field) are never sent to
-    the browser and stay with the host they were saved for.
-  - Data-changing links and token-free posts refuse requests started by other sites, calls that
-    reach your apps are rate limited, and every response is protected against framing.
-- **A small, locked-down container.** Multi-arch images with SBOM and provenance attestations,
-  an unprivileged user (UID 1000) and a built-in healthcheck.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
+  <img src=".github/assets/features-light.svg" width="100%" alt="Six features. Drop-in swap: keeps your Heimdall data. Live uptime: up or down, from ruptime. Live stats: five apps have them built in. Quick search: filter apps or search the web. Safe defaults: admin password from the start. One binary: no PHP, nginx or s6 inside.">
+</picture>
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/assets/screenshots/dashboard.webp" alt="Classic layout: Heimdall-style app tiles on a night-sky background; the Tautulli and Speedtest Tracker tiles show live stats"></td>
-    <td width="33%"><img src="docs/assets/screenshots/item-form-enhanced.webp" alt="Item edit form for Speedtest Tracker with its enhanced-app config: URL, stats to show and a test button"></td>
-    <td width="33%"><img src="docs/assets/screenshots/settings.webp" alt="Settings page with system, appearance and miscellaneous sections"></td>
+    <td colspan="2"><img src="docs/assets/screenshots/dashboard.webp" width="100%" alt="Classic layout: Heimdall-style app tiles on a night-sky background; the Tautulli and Speedtest Tracker tiles show live stats"><br>Heimdall's own tiles, with <code>RDASH_LAYOUT=tiles</code></td>
   </tr>
   <tr>
-    <td align="center"><code>RDASH_LAYOUT=tiles</code>: Heimdall's tiles</td>
-    <td align="center">Item form with an enhanced-app config</td>
-    <td align="center">Settings, as in Heimdall</td>
+    <td width="50%" valign="top"><img src="docs/assets/screenshots/item-form-enhanced.webp" alt="Item edit form for Speedtest Tracker with its enhanced-app config: URL, stats to show and a test button"><br>Live stats, set up per app</td>
+    <td width="50%" valign="top"><img src="docs/assets/screenshots/settings.webp" alt="Settings page with system, appearance and miscellaneous sections"><br>Settings, as in Heimdall</td>
   </tr>
 </table>
 
-## Getting started
+Tags, pinning, drag-and-drop order, search providers, backgrounds, custom CSS, several users, a public front page, import and export, and all languages work as in Heimdall.
 
-**You need:** Docker with Compose and a `config` directory writable by UID 1000.
-Save this file as `compose.yaml`:
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/how-it-works-dark.svg">
+  <img src=".github/assets/how-it-works-light.svg" width="100%" alt="Three steps. One: mount /config, a Heimdall folder or an empty one. Two: start one binary, it reads the data as Heimdall left it. Three: open your apps with status and stats, live.">
+</picture>
+
+rdash reads and writes [Heimdall](https://github.com/linuxserver/Heimdall)'s SQLite database and icons without changing the schema.
+It serves the dashboard on port 80 of the container.
+With [ruptime](https://github.com/arumes31/ruptime) connected, apps with a monitor show if they are up.
+
+## Quick start
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/arumes31/rdash/main/docker-compose.yml
+docker compose up -d --wait
+docker compose cp rdash:/config/initial-admin-password .
+```
+
+Open <http://localhost:8080> and log in as `admin` with the password in that file. Then change it under *Users*.
+
+## Installation
+
+<details open>
+<summary><b>Docker (GHCR)</b></summary>
+
+[`docker-compose.yml`](docker-compose.yml):
 
 ```yaml
 services:
   rdash:
     image: ghcr.io/arumes31/rdash:latest
     container_name: rdash
-    user: "1000:1000"
     ports:
       - "8080:80"
     volumes:
-      - ./config:/config
-    # Optional: up/down status and uptime rings from ruptime
-    # environment:
-    #   RDASH_RUPTIME_URL: http://ruptime:3001
-    #   RDASH_RUPTIME_API_KEY: <ruptime API key>
+      - rdash-config:/config
+    env_file:
+      - path: .env
+        required: false
+    healthcheck:
+      test: ["CMD", "/rdash", "healthcheck"]
     restart: unless-stopped
+
+volumes:
+  rdash-config:
 ```
 
-Then start the dashboard:
+Start it with `docker compose up -d`. Settings go into an optional `.env` next to it: copy [`.env.example`](.env.example).
+
+Without Compose:
 
 ```sh
-mkdir -p config && sudo chown 1000:1000 config
-docker compose up -d
+docker run -d --name rdash --restart unless-stopped \
+  -p 8080:80 -v rdash-config:/config ghcr.io/arumes31/rdash:latest
+docker cp rdash:/config/initial-admin-password .   # a few seconds after the start
 ```
 
-Open <http://localhost:8080> and log in as `admin` with the password in
-`config/initial-admin-password`. You can instead set `RDASH_ADMIN_PASSWORD` before
-the first start. Change the password under *Users*. The public GHCR image
-`ghcr.io/arumes31/rdash:latest` is published for `linux/amd64` and `linux/arm64`.
+| Tag | What you get |
+|---|---|
+| `latest`, `edge` | The newest commit on `main`. There is no release yet, so both are the same |
+| `sha-<short>` | One commit of `main`, for example `sha-6685b9e`. Use it to pin a version |
+| `X.Y.Z`, `X.Y` | Releases, from the first `v*` tag on |
+
+Every tag has `linux/amd64` and `linux/arm64`.
+
+**Update**, after a backup of `/config` into the current directory:
+
+```sh
+docker compose stop
+docker run --rm --volumes-from rdash -v "$PWD:/backup" alpine \
+  sh -c 'umask 077; tar czf /backup/rdash-config.tar.gz /config'   # holds passwords and keys
+docker compose pull && docker compose up -d
+```
 
 <details>
-<summary>Use docker run instead</summary>
+<summary>Troubleshooting</summary>
+
+- **`denied` or `unauthorized` on pull:** the image is public, so this is an old login. Run `docker logout ghcr.io` and pull again.
+- **Apple Silicon:** Docker picks the arm64 image. Remove any `platform: linux/amd64` line.
+- **`Permission denied` under `/config`:** rdash runs as UID and GID 1000. For a bind mount, run `sudo chown -R 1000:1000 ./config`, or set `user:` to the owner of the directory.
+- **Logs:** `docker compose logs -f rdash`. Set `RUST_LOG=debug` for more. The image has no shell, so `docker exec` cannot open one.
+
+</details>
+
+</details>
+
+<details>
+<summary><b>From source</b></summary>
+
+You need Rust 1.94 or newer and a C compiler.
 
 ```sh
-mkdir -p config && sudo chown -R 1000:1000 config
-docker run -d --name rdash \
-  -p 8080:80 \
-  -v ./config:/config \
-  --user 1000:1000 \
-  --restart unless-stopped \
-  ghcr.io/arumes31/rdash:latest
+git clone https://github.com/arumes31/rdash.git && cd rdash
+cargo build --release --locked
+RDASH_LISTEN=127.0.0.1:8080 RDASH_CONFIG=./dev-config ./target/release/rdash
 ```
+
+`docker build -t rdash .` builds the container image instead.
 
 </details>
 
 ### Migrating from linuxserver/heimdall
 
-rdash reads the config directory Heimdall already has (`/config/www/app.sqlite`,
-`/config/www/icons`, `/config/www/backgrounds`, and so on). An existing database keeps its users
-and passwords as they are.
+rdash uses the config directory Heimdall already has. Users, passwords, apps and icons stay as they are.
 
-1. Stop Heimdall and back up its config directory:
-   `tar czf heimdall-config-$(date +%F).tar.gz ./config`
-2. Make the directory owned by the user rdash runs as. linuxserver's `PUID`/`PGID` are not used:
-   set `user:` to the same IDs instead (`PUID=1000`, `PGID=1000` becomes `user: "1000:1000"`).
-3. Replace `image: lscr.io/linuxserver/heimdall` with `image: ghcr.io/arumes31/rdash:latest` and
-   keep the same volume. Map your port to container port 80; rdash serves plain HTTP only, so drop
-   the `443` mapping and terminate TLS in your reverse proxy. Then start it.
+First stop Heimdall, back up, and give the directory to the user rdash runs as:
 
-To roll back, stop rdash and switch the image back to `lscr.io/linuxserver/heimdall`. Restore the
-backup if you want to undo changes made while rdash ran, then start it again.
+```sh
+docker compose down
+(umask 077; tar czf heimdall-config.tar.gz ./config)   # holds passwords and API keys
+sudo chown -R 1000:1000 ./config
+```
+
+Then change the image and run `docker compose up -d`:
+
+```diff
+-    image: lscr.io/linuxserver/heimdall:latest
++    image: ghcr.io/arumes31/rdash:latest
++    user: "1000:1000"
+     volumes:
+       - ./config:/config
+     ports:
+-      - "443:443"
+       - "8080:80"
+```
+
+`user:` replaces `PUID` and `PGID`, so use the same IDs. Live stats and saved custom JavaScript stay off until you allow them with `RDASH_INTEGRATION_ORIGINS` and `RDASH_ALLOW_ADMIN_JS`.
+To go back, change the image again. The [migration guide](docs/migration.md) has the details and what rdash does not support.
 
 ## Configuration
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `RDASH_LISTEN` | `0.0.0.0:80` | Address and port to listen on |
-| `RDASH_CONFIG` | `/config` | Data directory; the database is `$RDASH_CONFIG/www/app.sqlite` |
-| `RDASH_LAYOUT` | launcher | `tiles` keeps Heimdall's tile layout |
-| `RDASH_ALLOW_ADMIN_JS` | `false` | Set `true` only after reviewing saved Custom JavaScript. Only a password-authenticated admin can edit or run it |
-| `RDASH_ADMIN_PASSWORD` | unset | Password for a new or imported **passwordless** admin. Does not replace an existing password. New DB + unset: a random one is written to `$RDASH_CONFIG/initial-admin-password` (owner-only) |
-| `RDASH_RUPTIME_URL` | unset | Base URL of a [ruptime](https://github.com/arumes31/ruptime) instance (e.g. `http://ruptime:3001`) |
-| `RDASH_RUPTIME_API_KEY` | unset | A ruptime API key ("API and MCP" enabled). Only sent to ruptime, never to the browser |
-| `RDASH_TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs (or `*`) of reverse proxies whose `X-Forwarded-For` names the client, for the login and autocomplete limits. Unset: the peer address is used. Set it behind a proxy, or every visitor shares one login limit |
-| `ALLOW_INTERNAL_REQUESTS` | `false` | Let website lookup and icon downloads fetch private/LAN addresses (with self-signed certificates). Does not grant enhanced-app network access |
-| `RDASH_INTEGRATION_ORIGINS` | unset | Exact comma-separated HTTP(S) origins approved for enhanced-app tests and live stats, e.g. `http://portainer:9000,https://tautulli.example.com`. No paths, credentials, wildcards or redirects |
-| `RUST_LOG` | `info` | Log level (`debug`, `rdash=debug,tower_http=info`, ...) |
+> [!WARNING]
+> - **A user without a password is open to everyone who can reach rdash.** Give every user a password unless the network is trusted.
+> - **rdash speaks plain HTTP.** Put a reverse proxy with TLS in front of it and send `X-Forwarded-Proto: https`.
 
-Everything else (language, search provider, background, custom CSS/JS, users) is set in the app,
-as in Heimdall.
+| Variable | Default | Required | Description |
+|---|---|---|---|
+| `RDASH_ADMIN_PASSWORD` | random | No | First password of an admin that has none. Never replaces one |
+| `RDASH_LAYOUT` | `launcher` | No | `tiles` shows Heimdall's tiles |
+| `RDASH_RUPTIME_URL` | unset | For uptime | Base URL of [ruptime](https://github.com/arumes31/ruptime), like `http://ruptime:3001` |
+| `RDASH_RUPTIME_API_KEY` | unset | For uptime | ruptime API key. Never sent to the browser |
+| `RDASH_INTEGRATION_ORIGINS` | unset | For live stats | Origins that live stats may call, like `http://portainer:9000`, separated by commas |
+| `RDASH_TRUSTED_PROXIES` | unset | Behind a proxy | IPs or CIDRs of your proxies, or `*`. If unset, all visitors share one login limit |
+| `RDASH_ALLOW_ADMIN_JS` | `false` | No | `true` lets a signed-in admin edit and run custom JavaScript |
+| `ALLOW_INTERNAL_REQUESTS` | `false` | No | `true` lets website lookup and icon downloads reach private addresses |
+| `RDASH_LISTEN` | `0.0.0.0:80` | No | Address and port to listen on |
+| `RDASH_CONFIG` | `/config` | No | Data directory, with the database in `www/app.sqlite` |
+| `RUST_LOG` | `info` | No | Log level, like `debug` |
 
-- **Host rdash at the root of its own host name** (`dash.example.com`, not `example.com/dash`).
-  There is no `APP_URL` or sub-path setting.
-- **Behind a reverse proxy**, send `X-Forwarded-Proto: https` so the session cookie is marked
-  `Secure`, and set HSTS in the proxy. rdash itself sends `X-Frame-Options`, `frame-ancestors`,
-  `nosniff` and `Referrer-Policy`, but no CORS header.
-- **A user without a password is open to everyone who can reach rdash**, as in Heimdall: visitors
-  can add, change and delete that user's own apps or edit their non-admin settings. The same holds for *public front* while the user has no
-  password. Give every user a password unless rdash sits on a trusted network only.
-- **Admin and shared items:** only a signed-in admin can manage accounts or change global/shared
-  items or run custom JavaScript. Shared items stay visible. Admin autologin URLs are not accepted. If an imported admin
-  still has no password, start once with `RDASH_ADMIN_PASSWORD` set and then remove it from the
-  environment.
-- **Enhanced apps:** password sign-in and an explicitly approved origin are required for live statistics
-  and configuration tests. List only hosts you control or trust, including any needed LAN service,
-  in `RDASH_INTEGRATION_ORIGINS`. Links and tiles still render when enhanced requests are disabled.
-  Keep TLS verification enabled unless you intentionally trust the endpoint without it.
-- **The application list** ships with the binary and is refreshed from `appslist.heimdall.site`
-  on start and by "Update app list".
+Everything else is set in the app. [docs/configuration.md](docs/configuration.md) explains the launcher, ruptime, live stats and reverse proxies.
 
-### Launcher dashboard (default)
-
-- App cards under their category (the first tag of each app, in tag order; apps without a tag go
-  to *Other*), in two columns of glass panels on a dark navy page.
-- With ruptime, the head shows the average uptime and counts the apps that are up, down and not
-  monitored; every card has a status dot, a card that is down turns red, and its tooltip has the
-  uptime and ping. Enhanced apps show their live stats under the name.
-- The head always has a search box. It filters the apps; with the homepage search on in the
-  settings it is Heimdall's search form, so the other providers work too (*tiles* fades out apps
-  that do not match).
-
-### Availability from ruptime
-
-With `RDASH_RUPTIME_URL` and `RDASH_RUPTIME_API_KEY` set, rdash calls ruptime's `GET /api/uptime`
-at most every 30 seconds. It matches each monitor to an app by the host of the app's URL (a
-same-named monitor first), otherwise by name, and ignores paused monitors. Apps that share a host
-(the same IP with different ports) are matched by name only, so name such monitors like the app. Status colours are green
-for up, red for down, amber for pending and blue for maintenance. This needs a ruptime that
-includes [ruptime#19](https://github.com/arumes31/ruptime/pull/19).
-
-### Enhanced apps
-
-These apps get live stats: **Tautulli**, **Speedtest Tracker**, **Nginx Proxy Manager**,
-**Portainer** and **rdockr**. Every other app works as a normal tile or card. Item configuration
-is stored in Heimdall's format. Passwords and API keys are kept on save, but only while the app's
-URL stays the same.
-
-### Not supported
-
-- Heimdall's ~120 other enhanced-app integrations (the apps work as tiles; live stats do not)
-- Sub-path deployments (`APP_URL`)
-- Roles mode
-- HTTP Basic / `REMOTE_USER` login
-- Password reset by email
-- The S3 storage backend
-
-<a name="technology-stack"></a>
-<a name="project-architecture"></a>
-<a name="project-structure"></a>
-<a name="development-workflow"></a>
-<a name="coding-standards"></a>
-<a name="testing"></a>
+<!-- anchors of the old README -->
+<a name="getting-started"></a><a name="launcher-dashboard-default"></a><a name="availability-from-ruptime"></a><a name="enhanced-apps"></a><a name="not-supported"></a><a name="testing"></a>
 
 ## Documentation
 
+- [Configuration, launcher, live stats and security notes](docs/configuration.md)
+- [Migration from linuxserver/heimdall](docs/migration.md)
 - [Development, architecture and tests](docs/development.md)
-- [Design and roadmap](docs/PLAN.md)
-- [Logo animation and regeneration](docs/assets/rdash-logo-motion.md)
+- [Design decisions](docs/PLAN.md) and [Heimdall compatibility tests](compat/README.md)
+- [README visuals](.github/assets/README.md) and [logo](docs/assets/rdash-logo-motion.md)
 
 ## Contributing
 
-Issues and pull requests are welcome.
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the workflow, and [good first issues][good-first] are a place to start.
 
-- Follow the [development workflow](#development-workflow) and [coding standards](#coding-standards)
-  above. Keep a PR to one change, with a test that fails without it.
-- Good examples to model changes on:
-  - `src/enhanced/tautulli.rs`: a complete enhanced app in about 60 lines.
-  - `src/uptime.rs`: an external integration with a cached client, matching rules and unit
-    tests.
-  - `tests/enhanced.rs`: end-to-end tests against a mock upstream.
-- New enhanced apps implement `EnhancedApp` in `src/enhanced/`. Declare secrets with
-  `Field::Password` so they are never echoed back.
-- Update this README when a change is user-visible.
+<a href="https://github.com/arumes31/rdash/graphs/contributors"><img src="https://contrib.rocks/image?repo=arumes31/rdash" alt="Contributors to rdash"></a>
+
+## Community and support
+
+- Questions, bugs and ideas: [open an issue][issues].
+- Security problems: report them in private, as [SECURITY.md](SECURITY.md) describes.
+- Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Star history
+
+<a href="https://www.star-history.com/#arumes31/rdash&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=arumes31/rdash&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=arumes31/rdash&type=Date" width="100%" alt="Star history of arumes31/rdash">
+  </picture>
+</a>
 
 ## License
 
-rdash is MIT licensed (see [LICENSE](LICENSE)). It is a rebuild of
-[Heimdall](https://github.com/linuxserver/Heimdall) by Chris Hunt and contributors (MIT); the
-frontend assets and translations come from Heimdall. See [NOTICE](NOTICE).
+rdash is MIT licensed, see [LICENSE](LICENSE). It is a rebuild of [Heimdall](https://github.com/linuxserver/Heimdall) by Chris Hunt and contributors (MIT).
+The frontend assets and translations come from Heimdall, see [NOTICE](NOTICE).
+
+[ghcr]: https://github.com/arumes31/rdash/pkgs/container/rdash
+[issues]: https://github.com/arumes31/rdash/issues
+[ci]: https://github.com/arumes31/rdash/actions/workflows/ci.yml
+[good-first]: https://github.com/arumes31/rdash/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22
+[badge-msrv]: https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Farumes31%2Frdash%2Fmain%2FCargo.toml&query=%24.package%5B%27rust-version%27%5D&label=MSRV&suffix=%2B&style=flat-square&labelColor=black&logo=rust&logoColor=white&color=ce422b
+[badge-ci]: https://img.shields.io/github/actions/workflow/status/arumes31/rdash/ci.yml?branch=main&label=CI&style=flat-square&labelColor=black&logo=githubactions&logoColor=white
+[badge-license]: https://img.shields.io/github/license/arumes31/rdash?style=flat-square&labelColor=black&logo=opensourceinitiative&logoColor=white
+[badge-ghcr]: https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64-2496ed?style=flat-square&labelColor=black&logo=docker&logoColor=white
+[badge-stars]: https://img.shields.io/github/stars/arumes31/rdash?style=flat-square&labelColor=black&logo=github&logoColor=white

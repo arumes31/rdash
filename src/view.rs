@@ -247,10 +247,6 @@ impl UsersPage {
             vite_js: crate::assets::vite("resources/assets/js/index.js"),
         })
     }
-
-    pub fn t(&self, key: &str) -> String {
-        crate::i18n::get().t(&self.lang, key)
-    }
 }
 
 /// The empty-dashboard alert message with escaped "add" and "pin" links.

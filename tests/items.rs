@@ -1185,3 +1185,38 @@ async fn audit_regressions_items_and_tags() {
     let body = tiles.get("/").await.body;
     assert!(body.contains("data-name=\"Media\"") && body.contains("data-name=\"Player\""));
 }
+
+/// Parsed, `[0,0,...]` or `a&a&...` takes 40 times its size: 11 MB from one visitor would be 450 MB.
+#[tokio::test]
+async fn large_bodies_without_files_are_not_parsed() {
+    let mut app = App::new().await;
+    let db = app.db().await;
+    insert_item(&db, 1, "A", true, 0).await;
+    let pad = "0,".repeat(1024 * 1024);
+    let json = format!("{{\"order\":[1],\"pad\":[{pad}0]}}");
+    let form = format!("order[]=1&pad={pad}");
+    let post = |uri: &str, content_type: &str, body: &str| {
+        Request::post(uri)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    for (content_type, body) in [
+        ("application/json", &json),
+        ("application/x-www-form-urlencoded", &form),
+        // Read by the handler, not by the session layer; without a boundary it is no upload.
+        ("text/plain", &form),
+        ("multipart/form-data", &form),
+    ] {
+        let res = app.send(post("/order", content_type, body)).await;
+        assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{content_type}");
+    }
+    let res = app
+        .send(post(
+            "/appload",
+            "application/vnd.api+json",
+            &json[..100_000],
+        ))
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+}

@@ -47,7 +47,8 @@ Amended: logins expire 30 days after they were made, checked on the server, and 
 every login of that user through `/config/revoked-sessions.json` (the database stays untouched).
 A new database gets an admin password (`RDASH_ADMIN_PASSWORD`, else a random one in
 `/config/initial-admin-password`). GETs that change data refuse cross-site requests
-(`Sec-Fetch-Site`), since the CSRF token cannot guard them.
+(`Sec-Fetch-Site`, or a `SameSite=Strict` cookie on plain HTTP, where browsers do not send that
+header), since the CSRF token cannot guard them.
 
 **ADR-006 Enhanced apps.** Heimdall runs downloaded PHP classes for live stats; Rust cannot.
 Implement a native `EnhancedApp` trait and port the apps in use: Tautulli, Speedtest Tracker,
@@ -57,6 +58,9 @@ an app = one Rust module. Credentials in item config are never sent to the brows
 the stored `password` is removed from the config JSON in `/appload` (`appvalue`) and in the
 `/api/item` export; other keys (API keys, usernames) are kept, as in Heimdall, whose forms echo
 them anyway. Upstream replies are read up to 4 MiB.
+Amended: rdockr is the fifth app. Every key named like a secret (`password`, `token`, `secret`,
+`*key`) is removed, not only `password`. Requests need a password sign-in and only reach origins in
+`RDASH_INTEGRATION_ORIGINS`.
 
 **ADR-007 App list.** Like Heimdall, rdash ships the list (`assets/supportedapps.json`,
 Heimdall's bundled `storage/app/supportedapps.json`) and reads apps from it: the item form,

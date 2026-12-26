@@ -4,20 +4,22 @@
 
 use anyhow::Context;
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::Router;
-use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Request, State};
+use axum::body::{Body, HttpBody};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum_extra::extract::PrivateCookieJar;
+use axum::{RequestExt, Router};
 use axum_extra::extract::cookie::{Cookie, SameSite};
+use axum_extra::extract::{CookieJar, PrivateCookieJar};
 use serde::{Deserialize, Serialize};
 
 use crate::db::users::{self, User};
@@ -25,13 +27,15 @@ use crate::state::AppState;
 use crate::view::{self, AppError, Page};
 
 const COOKIE: &str = "rdash_session";
+/// A cookie with SameSite=Strict: browsers leave it out of every request another site started.
+const SAME_SITE_COOKIE: &str = "rdash_same_site";
 /// POST routes Heimdall excludes from CSRF checks (bootstrap/app.php). Kept: Heimdall's
 /// bundled JS posts to them without a token (no ajaxSetup header); the session cookie is
 /// SameSite=Lax, so a cross-site POST arrives without a session anyway.
 const CSRF_EXEMPT: &[&str] = &["/order", "/appload", "/test_config"];
 /// GET routes that change data (Heimdall's links and its bundled JS use GET for them). The CSRF token
-/// cannot guard a GET, so a request another site started (`Sec-Fetch-Site` other than same-origin or
-/// none) is refused; SameSite=Lax would still send the session on a cross-site link.
+/// cannot guard a GET, so a request another site started is refused ([`cross_site_mutation`]);
+/// SameSite=Lax would still send the session on a cross-site link.
 const MUTATING_GET: &[&str] = &[
     "/settings/clear/",
     "/items/pin/",
@@ -43,28 +47,64 @@ const MUTATING_GET: &[&str] = &[
     "/check_app_list",
 ];
 
+/// A browser that did not send [`SAME_SITE_COOKIE`]: its first visit, or another site's request.
+/// Scripts are not meant, no site can make them send a request: curl, and PowerShell, whose name
+/// follows a browser's `Mozilla/5.0`.
+fn unmarked_browser(headers: &HeaderMap) -> bool {
+    headers.get(header::USER_AGENT).is_some_and(|ua| {
+        let ua = String::from_utf8_lossy(ua.as_bytes());
+        ua.starts_with("Mozilla/") && !ua.contains("PowerShell/")
+    }) && CookieJar::from_headers(headers)
+        .get(SAME_SITE_COOKIE)
+        .is_none()
+}
+
+/// Sets [`SAME_SITE_COOKIE`]. It is no secret and not `Secure`: `https://nas.lan` and
+/// `http://nas.lan:8080` share their cookies, and HTTP could neither send nor replace a secure one.
+fn mark_browser(res: Response) -> Response {
+    let mark = Cookie::build((SAME_SITE_COOKIE, "1"))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .max_age(time::Duration::days(400))
+        .build();
+    (CookieJar::new().add(mark), res).into_response()
+}
+
 /// A request another site started to a route the CSRF token does not guard: a [`MUTATING_GET`]
 /// route, or a [`CSRF_EXEMPT`] POST (reachable cross-site for a passwordless, cookie-less user).
 fn cross_site_mutation(parts: &Parts) -> bool {
-    let site = parts
-        .headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("none");
     let path = parts.uri.path();
-    !matches!(site, "same-origin" | "none")
-        && (MUTATING_GET.iter().any(|p| path.starts_with(p)) || CSRF_EXEMPT.contains(&path))
+    (MUTATING_GET.iter().any(|p| path.starts_with(p)) || CSRF_EXEMPT.contains(&path))
+        && match parts.headers.get("sec-fetch-site") {
+            Some(site) => !matches!(site.as_bytes(), b"same-origin" | b"none"),
+            // Browsers do not send it to a plain-HTTP address. Referer is no substitute: a link
+            // with `rel=noreferrer` has none.
+            None => unmarked_browser(&parts.headers),
+        }
 }
 
-/// Upper bound for buffering form bodies to read `_method`/`_token`: the largest
-/// legitimate body (an upload).
-const FORM_LIMIT: usize = crate::uploads::MAX_BODY;
-/// Large form bodies buffered at the same time (before auth; up to ~11 MB each, so this caps
-/// what anonymous clients can pin at ~45 MB); others wait for a slot.
+/// Large form bodies buffered at the same time (up to ~11 MB each); others wait for a slot. Only
+/// visitors who may use the dashboard get one, or stalled strangers would block every upload.
 static FORM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Bodies declared up to this size (login, settings, ...) skip the slots, so stalled
 /// uploads cannot hold up a login.
 const SMALL_FORM: u64 = 64 * 1024;
+/// Reads a refused upload to its end without keeping it: a browser shows the answer only after it
+/// sent everything, and reports a connection closed before that as a network error.
+async fn discard(mut body: Body) {
+    let mut left = crate::uploads::MAX_BODY;
+    let read = async {
+        while let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+            match left.checked_sub(frame.data_ref().map_or(0, |d| d.len())) {
+                Some(n) => left = n,
+                None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(FORM_TIMEOUT, read).await;
+}
+
 /// How long a large body waits for a slot before the server answers 503.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Time allowed to send a form body.
@@ -329,23 +369,40 @@ pub async fn session_middleware(
     }
 
     let (mut parts, body) = req.into_parts();
+    let unmarked = unmarked_browser(&parts.headers);
     if cross_site_mutation(&parts) {
-        return (StatusCode::FORBIDDEN, "Cross-site request refused").into_response();
+        let res = (StatusCode::FORBIDDEN, "Cross-site request refused").into_response();
+        // Marked here too, or a page that was open before the cookie existed stays refused.
+        return if unmarked { mark_browser(res) } else { res };
     }
     let secure = parts.uri.scheme_str() == Some("https")
         || parts
             .headers
             .get("x-forwarded-proto")
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+    let session = Session(Arc::new(Mutex::new(data)));
+    parts.extensions.insert(session.clone());
     let mut form_token = None;
     // Held until the response: caps the memory buffered form bodies can pin at once.
     let mut _slot = None;
     let body = if parts.method == Method::POST && is_form(&parts.headers) {
-        let small = parts
+        let declared = parts
             .headers
             .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .is_some_and(|n| n <= SMALL_FORM);
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        let small = declared.is_some_and(|n| n <= SMALL_FORM);
+        // For a stranger's large body: the login page, as when a login ended while a form was open.
+        let mut stranger = None;
+        if !small {
+            stranger = RequireUser::from_request_parts(&mut parts, &state)
+                .await
+                .err();
+        }
+        if let Some(login) = stranger.take_if(|_| declared.is_some()) {
+            discard(body).await;
+            return login;
+        }
+        let small = small || stranger.is_some();
         if !small {
             match tokio::time::timeout(SLOT_WAIT, FORM_SLOTS.acquire()).await {
                 Ok(permit) => _slot = Some(permit.expect("semaphore is never closed")),
@@ -355,13 +412,15 @@ pub async fn session_middleware(
         let limit = if small {
             SMALL_FORM as usize
         } else {
-            FORM_LIMIT
+            crate::uploads::body_limit(&parts.headers)
         };
         // A client trickling its body must not hold a slot for ever.
         let read = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(body, limit));
         let bytes = match read.await {
             Ok(Ok(b)) => b,
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Ok(Err(_)) => {
+                return stranger.unwrap_or_else(|| StatusCode::PAYLOAD_TOO_LARGE.into_response());
+            }
             Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
         };
         let (method, token) = crate::uploads::read_form_controls(&parts.headers, &bytes).await;
@@ -386,7 +445,7 @@ pub async fn session_middleware(
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         });
-        if !token.is_some_and(|t| ct_eq(t.as_bytes(), data.csrf.as_bytes())) {
+        if !token.is_some_and(|t| ct_eq(t.as_bytes(), session.csrf_token().as_bytes())) {
             return if expects_json(&parts.headers) {
                 (
                     StatusCode::from_u16(419).unwrap(),
@@ -399,12 +458,16 @@ pub async fn session_middleware(
         }
     }
 
-    let session = Session(Arc::new(Mutex::new(data)));
     let is_health = parts.uri.path() == "/health";
+    // The handler reads PUT, PATCH and other content types itself. Refused here, a large body cannot
+    // look like a form with empty fields. Routes may lower the limit.
+    let limit = DefaultBodyLimit::max(crate::uploads::body_limit(&parts.headers));
     let mut req = Request::from_parts(parts, body);
-    req.extensions_mut().insert(session.clone());
-    let res = next.run(req).await;
-
+    limit.apply(&mut req);
+    let mut res = next.run(req.with_limited_body()).await;
+    if unmarked && !is_health {
+        res = mark_browser(res);
+    }
     let now = session.with(|s| serde_json::to_string(s).unwrap_or_default());
     if is_health || cookie_raw.as_deref() == Some(now.as_str()) {
         return res;
@@ -615,8 +678,8 @@ struct LoginForm {
     password: Option<String>,
 }
 
-/// `RDASH_TRUSTED_PROXIES`: comma-separated IPs/CIDRs (or `*`) whose `X-Forwarded-For`
-/// is believed. Unset: the peer address is the client (no header is trusted).
+/// `RDASH_TRUSTED_PROXIES`: comma-separated IPs/CIDRs (or `*`, any direct peer) whose
+/// `X-Forwarded-For` is believed. Unset: the peer address is the client (no header is trusted).
 static TRUSTED_PROXIES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
     std::env::var("RDASH_TRUSTED_PROXIES")
         .unwrap_or_default()
@@ -671,10 +734,16 @@ pub(crate) fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
 }
 
 fn client_ip_with(peer: IpAddr, headers: &HeaderMap, trusted: &[String]) -> IpAddr {
-    let is_trusted = |ip: IpAddr| trusted.iter().any(|n| in_net(ip, n));
-    if !is_trusted(peer) {
+    if !trusted.iter().any(|n| in_net(peer, n)) {
         return peer;
     }
+    // As in Laravel, `*` (or `/0`) trusts whoever connects, not the header's entries: with every
+    // entry trusted the walk would end at the left-most one, which the client writes itself.
+    let is_trusted = |ip: IpAddr| {
+        trusted
+            .iter()
+            .any(|n| n != "*" && !n.ends_with("/0") && in_net(ip, n))
+    };
     let hops: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -796,8 +865,8 @@ async fn autologin(
     session: Session,
     Path(uuid): Path<String>,
 ) -> Result<Response, AppError> {
-    // A long-lived URL must not be sufficient for the administrator role.
-    session.logout();
+    // A long-lived URL must not be sufficient for the administrator role. Without a valid token the
+    // login stays: any site can link here.
     if let Some(user) = users::find_by_autologin(&state.db, &uuid).await?
         && user.id != 1
     {
@@ -857,6 +926,11 @@ mod tests {
         assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &trusted), ip("1.2.3.4"));
         // Nothing trusted (the default): always the peer.
         assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &[]), ip("10.1.2.3"));
+        // `*` (or `/0`) trusts whoever connects, never the entries a client can put in the header.
+        for any in ["*", "0.0.0.0/0"] {
+            let any = [any.to_string()];
+            assert_eq!(client_ip_with(ip("10.1.2.3"), &h, &any), ip("10.0.0.2"));
+        }
         assert!(in_net(ip("::ffff:10.9.9.9"), "10.0.0.0/8"));
         assert!(in_net(ip("::1"), "::1"));
         assert!(!in_net(ip("11.0.0.1"), "10.0.0.0/8"));

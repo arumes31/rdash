@@ -14,7 +14,7 @@
 | Outbound HTTP | reqwest 0.13 with rustls (ring), SSRF-guarded fetches for lookups |
 | Frontend | Heimdall's compiled Vite bundle and translations, embedded with rust-embed; the launcher is plain JS and CSS (`assets/public/launcher`) |
 | Container | Static musl build (cargo-chef), `gcr.io/distroless/static-debian13:nonroot` |
-| CI | GitHub Actions: fmt, clippy, tests, docs, MSRV, cargo-deny, cargo-machete, CodeQL, multi-arch Docker |
+| CI | GitHub Actions: fmt, clippy, tests, docs, MSRV, cargo-deny, cargo-machete, CodeQL, multi-arch Docker with Trivy and build attestation |
 
 ## Project architecture
 
@@ -45,7 +45,7 @@ flowchart LR
 - **The dashboard** renders server-side. In launcher mode the page carries a JSON island that
   `launcher.js` draws; the script polls `/uptime.json` and `/get_stats/{id}` every 30 seconds.
 
-The design decisions are recorded as ADRs in [docs/PLAN.md](../docs/PLAN.md).
+The design decisions are recorded as ADRs in [docs/PLAN.md](PLAN.md).
 
 ## Project structure
 
@@ -64,7 +64,8 @@ assets/lang/          Heimdall's translations as JSON
 tests/                integration tests against a temp config dir (synthetic data only)
 compat/               HTTP cases recorded from the original Heimdall container
 scripts/              compat record/replay, Heimdall frontend import, app icon rendering
-docs/                 PLAN.md (ADRs), logo, README assets and screenshots
+docs/                 configuration, migration, PLAN.md (ADRs), logo and screenshots
+.github/assets/       README banner and diagrams
 ```
 
 ## Development workflow
@@ -75,8 +76,9 @@ docs/                 PLAN.md (ADRs), logo, README assets and screenshots
    Docker build for both architectures.
 3. PRs are reviewed by CodeRabbit (or an equivalent independent review). Blocking findings are
    fixed before merging.
-4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest`; `v*` tags publish versioned
-   images.
+4. A merge to `main` publishes `ghcr.io/arumes31/rdash:latest` and `edge`; `v*` tags publish
+   versioned images and move `latest`, so remove the `type=raw,value=latest` line from
+   `.github/workflows/docker.yml` with the first release. Trivy scans each image first, and a critical vulnerability stops the publish.
 
 ```sh
 cargo build --release                      # target/release/rdash
@@ -116,6 +118,6 @@ scripts/compat-replay.sh                   # Heimdall HTTP equivalence (needs Do
   against mock upstreams, import/export and credential handling.
 - **Compatibility replay.** `compat/` holds 46 HTTP cases recorded from the original Heimdall
   container with [rust-anything](https://github.com/erkamyaman/rust-anything) on synthetic fixture
-  databases. All of them replay against rdash
+  databases. rdash matches 43 of them; the other three differ on purpose
   (`RDASH_IMAGE=ghcr.io/arumes31/rdash:latest scripts/compat-replay.sh` for a published image).
   See [compat/README.md](../compat/README.md).

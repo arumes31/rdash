@@ -939,3 +939,168 @@ async fn health_ipv4_mapped_loopback_and_no_cookie_on_limit() {
     assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(res.headers.get(header::SET_COOKIE).is_none());
 }
+
+/// Signs in as the admin with [`PHP_HASH`]'s password and returns a fresh CSRF token.
+async fn sign_in(app: &mut App) -> String {
+    sqlx::query("UPDATE users SET password = ? WHERE id = 1")
+        .bind(PHP_HASH)
+        .execute(&app.db().await)
+        .await
+        .unwrap();
+    let token = app.csrf().await;
+    let res = app
+        .post_form("/login", &format!("_token={token}&password=correct+horse"))
+        .await;
+    assert_eq!(res.location(), "/");
+    let body = app.get("/items/create").await.body;
+    let start = body.find("name=\"_token\" value=\"").expect("token field") + 21;
+    body[start..start + 40].to_string()
+}
+
+#[tokio::test]
+async fn autologin_link_logs_out_only_for_a_valid_token() {
+    let mut app = App::new().await;
+    sign_in(&mut app).await;
+    sqlx::query(
+        "INSERT INTO users (id, username, email, password, autologin) VALUES (2, 'bob', 'b@x.test', ?, 'uuid-1')",
+    )
+    .bind(PHP_HASH)
+    .execute(&app.db().await)
+    .await
+    .unwrap();
+    let link = |uuid: &str| {
+        Request::get(format!("/autologin/{uuid}"))
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap()
+    };
+    // Any site can open a made-up link: the admin stays signed in.
+    assert_eq!(app.send(link("nope")).await.location(), "/");
+    assert_eq!(app.get("/users").await.status, StatusCode::OK);
+    // A real link opened from another site (a bookmark page, a chat) still switches the login.
+    assert_eq!(app.send(link("uuid-1")).await.location(), "/");
+    assert_eq!(app.get("/items").await.status, StatusCode::OK);
+    assert_eq!(app.get("/users").await.location(), "/");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_database_is_private_and_an_existing_one_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::new().await;
+    let db = app.dir.path().join("www/app.sqlite");
+    let mode = || std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(), 0o600);
+    // Another tool may read a database that is already there: its owner chose the mode.
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let _ = rdash::build_app(app.dir.path()).await.unwrap();
+    assert_eq!(mode(), 0o640);
+}
+
+#[tokio::test]
+async fn strangers_cannot_hold_the_upload_slots() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut app = App::new().await;
+    let token = sign_in(&mut app).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"POST /items HTTP/1.1\r\nHost: dash.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+              Content-Length: 5000000\r\n\r\na=",
+        )
+        .await
+        .unwrap();
+        stalled.push(s);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let pad = "x".repeat(100_000);
+    let form = format!("_token={token}&title=Up&url=https%3A%2F%2Fup.test&appdescription={pad}");
+    let res = app.post_form("/items", &form).await;
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/"));
+    // Someone whose login ended while the form was open gets the login page, also when the browser
+    // is still sending the upload.
+    app.cookie = None;
+    let res = app.post_form("/items", &form).await;
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/login"));
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = "POST /items HTTP/1.1\r\nHost: dash.test\r\nConnection: close\r\n\
+                Content-Type: multipart/form-data; boundary=b\r\nContent-Length: 8000000\r\n\r\n";
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(&vec![b'x'; 8_000_000]).await.unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 302"));
+    assert!(answer.contains("location: /login"));
+    // Without a Content-Length only the first 64 KB are read.
+    let chunked = Request::post("/items")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let res = app.send(chunked).await;
+    assert_eq!((res.status, res.location()), (StatusCode::FOUND, "/login"));
+}
+
+/// Browsers send no `Sec-Fetch-Site` to a plain-HTTP address (`http://nas.lan:8080`), and a link
+/// with `rel=noreferrer` has no Referer either: only the SameSite=Strict cookie tells them apart.
+#[tokio::test]
+async fn cross_site_requests_are_refused_over_plain_http() {
+    let mut app = App::new().await;
+    insert_item(&app.db().await, 1, "One", "#000", "").await;
+    let browser = |req: axum::http::request::Builder, cookie: &str| {
+        let req = req.header(header::USER_AGENT, "Mozilla/5.0 (X11; Linux x86_64)");
+        let req = match cookie {
+            "" => req,
+            c => req.header(header::COOKIE, c),
+        };
+        req.body(Body::from("order%5B%5D=1")).unwrap()
+    };
+    let page = app.send(browser(Request::get("/"), "")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let cookies: Vec<&str> = page
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .collect();
+    let strict = cookies.iter().find(|c| c.contains("SameSite=Strict"));
+    let strict = strict.expect("a strict cookie").split(';').next().unwrap();
+    let session = cookies.iter().find(|c| c.starts_with("rdash_session="));
+    let session = session.unwrap().split(';').next().unwrap();
+    app.cookie = None;
+    for cookie in ["", session] {
+        for req in [Request::get("/items/unpin/1"), Request::post("/order")] {
+            let res = app.send(browser(req, cookie)).await;
+            assert_eq!(res.status, StatusCode::FORBIDDEN, "{cookie}");
+            // The refusal sets the cookie: a page open since before the update works on the next try.
+            assert_eq!(app.cookie.take().as_deref(), Some(strict));
+        }
+    }
+    let both = format!("{session}; {strict}");
+    let res = app
+        .send(browser(Request::get("/items/unpin/1"), &both))
+        .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    // Set over HTTPS, the cookie still has to work at the same host's plain-HTTP port.
+    let https = Request::get("/login").header("x-forwarded-proto", "https");
+    let res = app.send(browser(https, session)).await;
+    let mark = res.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        mark.starts_with(strict) && !mark.contains("Secure"),
+        "{mark}"
+    );
+    // Scripts (curl, PowerShell) are not browsers another site can drive.
+    app.cookie = None;
+    assert_eq!(app.get("/items/unpin/1").await.status, StatusCode::FOUND);
+    app.cookie = None;
+    let powershell = Request::get("/items/unpin/1").header(
+        header::USER_AGENT,
+        "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.26200; en-US) PowerShell/7.6.11",
+    );
+    let res = app.send(powershell.body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status, StatusCode::FOUND);
+}

@@ -20,6 +20,8 @@ use crate::config::Config;
 pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
 /// Request body limit for routes that take uploads (image plus form fields).
 pub const MAX_BODY: usize = MAX_IMAGE + 1024 * 1024;
+/// Largest body without files: parsed into fields it can take 40 times its size in memory.
+pub const MAX_FIELDS: usize = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Request input: Laravel's `$request->all()` for urlencoded, multipart and JSON
@@ -74,6 +76,15 @@ pub fn media_type(headers: &HeaderMap) -> String {
         .and_then(|ct| ct.split(';').next())
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default()
+}
+
+/// The largest body the request may have: only an upload that can be read as one may be large.
+pub fn body_limit(headers: &HeaderMap) -> usize {
+    let upload = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| multer::parse_boundary(ct).is_ok());
+    if upload { MAX_BODY } else { MAX_FIELDS }
 }
 
 /// Reads only `_method` and `_token` for session middleware, skipping multipart file payloads.
